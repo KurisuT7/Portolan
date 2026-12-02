@@ -2,14 +2,10 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,41 +57,73 @@ func updateResult(version, message string) string {
 	return string(data)
 }
 
+type preparedAgentUpdate struct {
+	version        string
+	binary         string
+	staged         string
+	alreadyCurrent bool
+}
+
 // updateAgent installs the Agent release named by the job. The new binary must
 // run on this host and reach the panel with this Agent's credentials before it
 // replaces the current one. A transient systemd timer restores the previous
 // binary unless the new Agent confirms within rollbackDelay.
 func (c *Client) updateAgent(ctx context.Context, job agentproto.Job) (string, error) {
+	prepared, result, err := c.prepareAgentUpdate(ctx, job)
+	if err != nil {
+		return result, err
+	}
+	if prepared.staged != "" {
+		defer os.Remove(prepared.staged)
+	}
+	if prepared.alreadyCurrent {
+		return result, nil
+	}
+	return c.applyAgentUpdate(ctx, job, prepared)
+}
+
+func (c *Client) prepareAgentUpdate(ctx context.Context, job agentproto.Job) (preparedAgentUpdate, string, error) {
 	var payload agentproto.AgentUpdatePayload
 	if err := json.Unmarshal(job.Payload, &payload); err != nil || payload.Version == "" {
-		return updateResult("", updateInvalid), errors.New("invalid Agent update request")
+		return preparedAgentUpdate{}, updateResult("", updateInvalid), errors.New("invalid Agent update request")
 	}
 	result := func(message string) string { return updateResult(payload.Version, message) }
 	if payload.Version == buildinfo.Version {
-		return result(""), nil
+		return preparedAgentUpdate{version: payload.Version, alreadyCurrent: true}, result(""), nil
 	}
 	if c.config.Path == "" || c.executable == "" {
-		return result(updateFailed), errors.New("the Agent configuration or executable path is unknown")
+		return preparedAgentUpdate{}, result(updateFailed), errors.New("the Agent configuration or executable path is unknown")
 	}
 	binary := c.executable
 	staged := filepath.Join(filepath.Dir(binary), "."+filepath.Base(binary)+".new")
-	defer os.Remove(staged)
+	cleanupStaged := true
+	defer func() {
+		if cleanupStaged {
+			_ = os.Remove(staged)
+		}
+	}()
 	if err := c.downloadAgent(ctx, payload, staged); err != nil {
-		return result(updateDownload), err
+		return preparedAgentUpdate{}, result(updateDownload), err
 	}
 	if output, err := c.run(ctx, staged, "version"); err != nil || output != payload.Version {
-		return result(updateCannotRun), fmt.Errorf("new Agent reports %q: %v", output, err)
+		return preparedAgentUpdate{}, result(updateCannotRun), fmt.Errorf("new Agent reports %q: %v", output, err)
 	}
 	if output, err := c.run(ctx, staged, "check", "--config", c.config.Path); err != nil {
-		return result(updateCannotReach), fmt.Errorf("new Agent cannot reach the panel: %w: %s", err, output)
+		return preparedAgentUpdate{}, result(updateCannotReach), fmt.Errorf("new Agent cannot reach the panel: %w: %s", err, output)
 	}
+	cleanupStaged = false
+	return preparedAgentUpdate{version: payload.Version, binary: binary, staged: staged}, "", nil
+}
+
+func (c *Client) applyAgentUpdate(ctx context.Context, job agentproto.Job, prepared preparedAgentUpdate) (string, error) {
+	result := func(message string) string { return updateResult(prepared.version, message) }
 	c.replacing.Store(true)
-	marker := agentUpdate{JobID: job.ID, Version: payload.Version, Binary: binary, State: updatePending}
+	marker := agentUpdate{JobID: job.ID, Version: prepared.version, Binary: prepared.binary, State: updatePending}
 	if err := writeUpdateMarker(c.updateMarkerPath(), marker); err != nil {
 		c.replacing.Store(false)
 		return result(updateFailed), err
 	}
-	previous := binary + ".previous"
+	previous := prepared.binary + ".previous"
 	undo := func() {
 		c.disarmRollback(context.WithoutCancel(ctx))
 		_ = os.Remove(previous)
@@ -106,7 +134,7 @@ func (c *Client) updateAgent(ctx context.Context, job agentproto.Job) (string, e
 		undo()
 		return result(updateFailed), err
 	}
-	if err := os.Link(binary, previous); err != nil {
+	if err := os.Link(prepared.binary, previous); err != nil {
 		undo()
 		return result(updateFailed), err
 	}
@@ -114,11 +142,11 @@ func (c *Client) updateAgent(ctx context.Context, job agentproto.Job) (string, e
 		undo()
 		return result(updateFailed), err
 	}
-	if err := os.Rename(staged, binary); err != nil {
+	if err := os.Rename(prepared.staged, prepared.binary); err != nil {
 		undo()
 		return result(updateFailed), err
 	}
-	slog.Info("Agent binary replaced; restarting into the new version", "version", payload.Version)
+	slog.Info("Agent binary replaced; restarting into the new version", "version", prepared.version)
 	return "", ErrReplaced
 }
 
@@ -127,32 +155,10 @@ func (c *Client) downloadAgent(ctx context.Context, payload agentproto.AgentUpda
 	if expected == "" {
 		return fmt.Errorf("no Agent binary for %s", runtime.GOARCH)
 	}
-	ctx, cancel := context.WithTimeout(ctx, coreDownloadTimeout)
-	defer cancel()
-	request, err := c.request(ctx, http.MethodGet, "/api/v1/agent/binary/"+runtime.GOARCH, nil)
-	if err != nil {
+	if _, err := c.downloadToFile(ctx, "/api/v1/agent/binary/"+runtime.GOARCH, maxAgentBinaryBytes, expected, "Agent binary", func() (*os.File, error) {
+		return os.OpenFile(staged, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	}); err != nil {
 		return err
-	}
-	// The shared client's timeout is sized for API calls, not binaries.
-	response, err := (&http.Client{Transport: c.http.Transport}).Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return responseError(response)
-	}
-	file, err := os.OpenFile(staged, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-	if err != nil {
-		return err
-	}
-	hash := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, maxAgentBinaryBytes))
-	if err := errors.Join(copyErr, file.Close()); err != nil {
-		return err
-	}
-	if actual := hex.EncodeToString(hash.Sum(nil)); actual != expected {
-		return fmt.Errorf("Agent binary SHA-256 %s does not match %s", actual, expected)
 	}
 	return os.Chmod(staged, 0o755)
 }

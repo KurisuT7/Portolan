@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KurisuT7/Portolan/internal/agentproto"
 	"github.com/KurisuT7/Portolan/internal/buildinfo"
@@ -236,5 +237,98 @@ func TestRollbackRestoresPreviousBinaryAndOldProcessReportsFailure(t *testing.T)
 	}
 	if got := fixture.completions(); len(got) != 1 || got[0] != (completion{"job_update", false, updateReverted}) {
 		t.Fatalf("completions = %#v", got)
+	}
+}
+
+func TestAgentUpdateDownloadDoesNotBlockStatusReports(t *testing.T) {
+	t.Parallel()
+	downloadStarted := make(chan struct{})
+	releaseDownload := make(chan struct{})
+	var statusCalled sync.WaitGroup
+	statusCalled.Add(1)
+	var statusOnce sync.Once
+
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/binary/" + runtime.GOARCH:
+			w.WriteHeader(http.StatusOK)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			close(downloadStarted)
+			select {
+			case <-releaseDownload:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte("tampered"))
+		case "/api/v1/agent/status":
+			statusOnce.Do(statusCalled.Done)
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/v1/agent/jobs/job_update/complete":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer panel.Close()
+
+	root := t.TempDir()
+	binary := filepath.Join(root, "lib", "portolan-agent")
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("old-agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	client, err := New(Config{
+		PanelURL: panel.URL, ServerID: "srv_test", AgentToken: strings.Repeat("a", 32),
+		RuntimeRoot: filepath.Join(root, "runtime"), SingBoxBinary: filepath.Join(root, "missing-sing-box"),
+		RealmBinary: filepath.Join(root, "missing-realm"), AllowInsecureHTTP: true, SkipServiceActions: true,
+		Path: filepath.Join(root, "etc", "agent.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.executable = binary
+
+	job := agentUpdateJob(t, "v0.9.0", "agent v0.9.0")
+	jobDone := make(chan error, 1)
+	go func() {
+		jobDone <- client.handleJob(context.Background(), job)
+	}()
+
+	select {
+	case <-downloadStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("agent binary download did not start")
+	}
+
+	statusDone := make(chan error, 1)
+	go func() {
+		statusDone <- client.reportStatus(context.Background())
+	}()
+	select {
+	case err := <-statusDone:
+		if err != nil {
+			t.Fatalf("status report failed during agent download: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseDownload)
+		t.Fatal("status report was blocked while agent download was in flight")
+	}
+	statusCalled.Wait()
+
+	close(releaseDownload)
+	select {
+	case err := <-jobDone:
+		if err == nil {
+			t.Fatal("expected digest mismatch error after releasing agent download")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("agent update job did not finish")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(binary), ".portolan-agent.new")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged agent binary was left behind: %v", err)
 	}
 }

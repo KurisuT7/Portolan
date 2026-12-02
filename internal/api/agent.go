@@ -180,10 +180,6 @@ func (s *Server) saveAgentStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) nextAgentJob(w http.ResponseWriter, r *http.Request) {
 	serverID := r.Context().Value(agentContextKey{}).(string)
-	if err := s.store.TouchAgent(r.Context(), serverID); err != nil {
-		s.internalError(w, err)
-		return
-	}
 	deadline := time.Now().Add(agentJobWait(r.URL.Query().Get("wait")))
 	for {
 		changed, unwatch := s.store.WatchJobs(serverID)

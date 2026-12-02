@@ -52,8 +52,9 @@ type Client struct {
 	forwardsMu         sync.Mutex
 	forwards           []model.Forward
 	forwardsFreshUntil time.Time
-	// statusMu keeps a runtime report from being read before a job and
-	// delivered after that job's completion report.
+	// statusMu keeps a runtime report from being read before a host-changing
+	// job applies its change and delivered after that job's completion report.
+	// Downloads run without it so heartbeats and status reports stay live.
 	statusMu sync.Mutex
 	traffic  *traffic.Collector
 	// discoveredPorts are the ports of the existing nodes found by the last
@@ -69,6 +70,16 @@ type Client struct {
 	// update record it writes is left to the next process.
 	replacing atomic.Bool
 	metadata  *metadataDetector
+	downloads downloadPolicy
+}
+
+type downloadPolicy struct {
+	timeout        time.Duration
+	headerTimeout  time.Duration
+	idleTimeout    time.Duration
+	speedGrace     time.Duration
+	minBytesPerSec int64
+	checkInterval  time.Duration
 }
 
 type Enrollment struct {
@@ -77,16 +88,21 @@ type Enrollment struct {
 }
 
 const (
-	publicAddressesHeader = "X-Portolan-Public-Addresses"
-	egressFamiliesHeader  = "X-Portolan-Egress-Families"
-	agentJobLongPoll      = 60 * time.Second
-	forwardListFreshness  = time.Minute
-	discoveryInterval     = 10 * time.Minute
-	discoveryRetry        = time.Minute
-	statusInterval        = 30 * time.Second
-	trafficInterval       = 30 * time.Second
-	coreDownloadTimeout   = 15 * time.Minute
-	maxCoreArchiveBytes   = 512 << 20
+	publicAddressesHeader  = "X-Portolan-Public-Addresses"
+	egressFamiliesHeader   = "X-Portolan-Egress-Families"
+	agentJobLongPoll       = 60 * time.Second
+	forwardListFreshness   = time.Minute
+	discoveryInterval      = 10 * time.Minute
+	discoveryRetry         = time.Minute
+	statusInterval         = 30 * time.Second
+	trafficInterval        = 30 * time.Second
+	coreDownloadTimeout    = 15 * time.Minute
+	downloadHeaderTimeout  = 45 * time.Second
+	downloadIdleTimeout    = 45 * time.Second
+	downloadSpeedGrace     = 60 * time.Second
+	downloadMinBytesPerSec = 16 << 10
+	downloadCheckInterval  = 5 * time.Second
+	maxCoreArchiveBytes    = 512 << 20
 )
 
 type networkReport struct {
@@ -101,12 +117,19 @@ func New(config Config) (*Client, error) {
 	executable, _ := os.Executable()
 	return &Client{
 		config:     config,
-		http:       &http.Client{Timeout: 75 * time.Second},
+		http:       &http.Client{Timeout: 75 * time.Second, Transport: cloneDefaultTransport()},
 		traffic:    &traffic.Collector{ProcRoot: "/proc", Accounting: &traffic.Accounting{}},
 		executable: executable,
 		run:        runCommand,
 		metadata:   &metadataDetector{},
 	}, nil
+}
+
+func cloneDefaultTransport() *http.Transport {
+	if transport, ok := http.DefaultTransport.(*http.Transport); ok && transport != nil {
+		return transport.Clone()
+	}
+	return &http.Transport{}
 }
 
 func Enroll(ctx context.Context, panelURL, enrollmentToken string, allowInsecureHTTP bool) (Enrollment, error) {
@@ -350,17 +373,10 @@ func (c *Client) runJobLoop(ctx context.Context) error {
 		}
 		backoff = time.Second
 		if job != nil {
-			c.statusMu.Lock()
-			result, jobErr := c.executeJob(ctx, *job)
+			jobErr := c.handleJob(ctx, *job)
 			if errors.Is(jobErr, ErrReplaced) {
-				// The next Agent process completes the job.
-				c.statusMu.Unlock()
 				return jobErr
 			}
-			if err := c.completeJob(ctx, job.ID, jobErr == nil, result); err != nil {
-				slog.Warn("Agent job completion report failed", "job", job.ID, "error", err)
-			}
-			c.statusMu.Unlock()
 			if jobErr != nil {
 				slog.Warn("Agent job failed", "job", job.ID, "type", job.Type, "error", jobErr)
 			}
@@ -371,6 +387,71 @@ func (c *Client) runJobLoop(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+func (c *Client) handleJob(ctx context.Context, job agentproto.Job) error {
+	complete := func(result string, jobErr error) {
+		if err := c.completeJob(ctx, job.ID, jobErr == nil, result); err != nil {
+			slog.Warn("Agent job completion report failed", "job", job.ID, "error", err)
+		}
+	}
+	switch job.Type {
+	case "sync":
+		c.statusMu.Lock()
+		result, jobErr := c.applyJob(ctx, job)
+		complete(result, jobErr)
+		c.statusMu.Unlock()
+		return jobErr
+	case model.CoreSingBox.JobType():
+		return c.handleCoreUpdateJob(ctx, model.CoreSingBox, job, complete)
+	case model.CoreRealm.JobType():
+		return c.handleCoreUpdateJob(ctx, model.CoreRealm, job, complete)
+	case agentproto.AgentUpdateJob:
+		return c.handleAgentUpdateJob(ctx, job, complete)
+	default:
+		result, jobErr := c.executeJob(ctx, job)
+		complete(result, jobErr)
+		return jobErr
+	}
+}
+
+func (c *Client) handleCoreUpdateJob(ctx context.Context, core model.Core, job agentproto.Job, complete func(string, error)) error {
+	payload, archive, result, err := c.prepareCoreUpdate(ctx, core, job)
+	if err != nil {
+		complete(result, err)
+		return err
+	}
+	defer os.Remove(archive)
+	c.statusMu.Lock()
+	result, jobErr := c.applyCoreUpdate(ctx, core, payload, archive)
+	complete(result, jobErr)
+	c.statusMu.Unlock()
+	return jobErr
+}
+
+func (c *Client) handleAgentUpdateJob(ctx context.Context, job agentproto.Job, complete func(string, error)) error {
+	prepared, result, err := c.prepareAgentUpdate(ctx, job)
+	if err != nil {
+		complete(result, err)
+		return err
+	}
+	if prepared.staged != "" {
+		defer os.Remove(prepared.staged)
+	}
+	if prepared.alreadyCurrent {
+		complete(result, nil)
+		return nil
+	}
+	c.statusMu.Lock()
+	result, jobErr := c.applyAgentUpdate(ctx, job, prepared)
+	if errors.Is(jobErr, ErrReplaced) {
+		// The next Agent process completes the job.
+		c.statusMu.Unlock()
+		return jobErr
+	}
+	complete(result, jobErr)
+	c.statusMu.Unlock()
+	return jobErr
 }
 
 func (c *Client) runStatusLoop(ctx context.Context) error {
@@ -737,16 +818,28 @@ func (c *Client) executeJob(ctx context.Context, job agentproto.Job) (string, er
 }
 
 func (c *Client) updateCore(ctx context.Context, core model.Core, job agentproto.Job) (string, error) {
-	var payload agentproto.CoreUpdatePayload
-	if err := json.Unmarshal(job.Payload, &payload); err != nil {
-		return coreResult(core, "", "核心更新请求无效。"), err
-	}
-	result := func(message string) string { return coreResult(core, payload.Version, message) }
-	archive, err := c.downloadCore(ctx, core, payload)
+	payload, archive, result, err := c.prepareCoreUpdate(ctx, core, job)
 	if err != nil {
-		return result("核心文件下载或校验失败，未替换。"), err
+		return result, err
 	}
 	defer os.Remove(archive)
+	return c.applyCoreUpdate(ctx, core, payload, archive)
+}
+
+func (c *Client) prepareCoreUpdate(ctx context.Context, core model.Core, job agentproto.Job) (agentproto.CoreUpdatePayload, string, string, error) {
+	var payload agentproto.CoreUpdatePayload
+	if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		return agentproto.CoreUpdatePayload{}, "", coreResult(core, "", "核心更新请求无效。"), err
+	}
+	archive, err := c.downloadCore(ctx, core, payload)
+	if err != nil {
+		return agentproto.CoreUpdatePayload{}, "", coreResult(core, payload.Version, "核心文件下载或校验失败，未替换。"), err
+	}
+	return payload, archive, "", nil
+}
+
+func (c *Client) applyCoreUpdate(ctx context.Context, core model.Core, payload agentproto.CoreUpdatePayload, archive string) (string, error) {
+	result := func(message string) string { return coreResult(core, payload.Version, message) }
 	if err := applyconfig.UpdateCore(ctx, core, archive, c.applyOptions()); err != nil {
 		// Core output may contain protocol secrets; only a fixed summary is reported.
 		message := "核心更新失败，请检查该服务器的 Agent 日志。"
@@ -777,15 +870,69 @@ func (c *Client) downloadCore(ctx context.Context, core model.Core, payload agen
 	if expected == "" {
 		return "", fmt.Errorf("no %s archive for %s", core, runtime.GOARCH)
 	}
-	ctx, cancel := context.WithTimeout(ctx, coreDownloadTimeout)
-	defer cancel()
-	request, err := c.request(ctx, http.MethodGet, "/api/v1/agent/cores/"+url.PathEscape(string(core))+"/"+
-		url.PathEscape(payload.Version)+"/"+runtime.GOARCH, nil)
+	path := "/api/v1/agent/cores/" + url.PathEscape(string(core)) + "/" +
+		url.PathEscape(payload.Version) + "/" + runtime.GOARCH
+	return c.downloadToFile(ctx, path, maxCoreArchiveBytes, expected, string(core)+" archive", func() (*os.File, error) {
+		return os.CreateTemp(c.config.RuntimeRoot, ".core-*.tar.gz")
+	})
+}
+
+func (c *Client) effectiveDownloadPolicy() downloadPolicy {
+	policy := c.downloads
+	if policy.timeout <= 0 {
+		policy.timeout = coreDownloadTimeout
+	}
+	if policy.headerTimeout <= 0 {
+		policy.headerTimeout = downloadHeaderTimeout
+	}
+	if policy.idleTimeout <= 0 {
+		policy.idleTimeout = downloadIdleTimeout
+	}
+	if policy.speedGrace <= 0 {
+		policy.speedGrace = downloadSpeedGrace
+	}
+	if policy.minBytesPerSec <= 0 {
+		policy.minBytesPerSec = downloadMinBytesPerSec
+	}
+	if policy.checkInterval <= 0 {
+		policy.checkInterval = downloadCheckInterval
+	}
+	return policy
+}
+
+// downloadClient builds an HTTP client with its own non-pooled Transport so
+// large archive transfers cannot share or stall the control-plane connection.
+func (c *Client) downloadClient(policy downloadPolicy) (*http.Client, func()) {
+	if c.http != nil && c.http.Transport != nil {
+		if base, ok := c.http.Transport.(*http.Transport); ok {
+			transport := base.Clone()
+			transport.DisableKeepAlives = true
+			transport.ResponseHeaderTimeout = policy.headerTimeout
+			return &http.Client{Transport: transport}, transport.CloseIdleConnections
+		}
+		return &http.Client{Transport: c.http.Transport}, func() {}
+	}
+	transport := cloneDefaultTransport()
+	transport.DisableKeepAlives = true
+	transport.ResponseHeaderTimeout = policy.headerTimeout
+	return &http.Client{Transport: transport}, transport.CloseIdleConnections
+}
+
+func (c *Client) downloadToFile(ctx context.Context, path string, maxBytes int64, expectedSHA256, label string, create func() (*os.File, error)) (string, error) {
+	policy := c.effectiveDownloadPolicy()
+	deadline := time.Now().Add(policy.timeout)
+	dlCtx, cancelTimeout := context.WithDeadline(ctx, deadline)
+	defer cancelTimeout()
+	dlCtx, cancelCause := context.WithCancelCause(dlCtx)
+	defer cancelCause(nil)
+
+	request, err := c.request(dlCtx, http.MethodGet, path, nil)
 	if err != nil {
 		return "", err
 	}
-	// The shared client's timeout is sized for API calls, not archives.
-	response, err := (&http.Client{Transport: c.http.Transport}).Do(request)
+	httpClient, cleanup := c.downloadClient(policy)
+	defer cleanup()
+	response, err := httpClient.Do(request)
 	if err != nil {
 		return "", err
 	}
@@ -793,22 +940,108 @@ func (c *Client) downloadCore(ctx context.Context, core model.Core, payload agen
 	if response.StatusCode != http.StatusOK {
 		return "", responseError(response)
 	}
-	file, err := os.CreateTemp(c.config.RuntimeRoot, ".core-*.tar.gz")
+	file, err := create()
 	if err != nil {
 		return "", err
 	}
+	filePath := file.Name()
 	hash := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, maxCoreArchiveBytes))
+	copyErr := copyMonitoredDownload(dlCtx, cancelCause, io.MultiWriter(file, hash), response.Body, response.ContentLength, maxBytes, deadline, policy)
 	closeErr := file.Close()
 	if err := errors.Join(copyErr, closeErr); err != nil {
-		os.Remove(file.Name())
+		os.Remove(filePath)
 		return "", err
 	}
-	if actual := hex.EncodeToString(hash.Sum(nil)); actual != expected {
-		os.Remove(file.Name())
-		return "", fmt.Errorf("%s archive SHA-256 %s does not match %s", core, actual, expected)
+	if actual := hex.EncodeToString(hash.Sum(nil)); actual != expectedSHA256 {
+		os.Remove(filePath)
+		return "", fmt.Errorf("%s SHA-256 %s does not match %s", label, actual, expectedSHA256)
 	}
-	return file.Name(), nil
+	return filePath, nil
+}
+
+type progressWriter struct {
+	dst                io.Writer
+	started            time.Time
+	written            atomic.Int64
+	lastProgressOffset atomic.Int64
+}
+
+func (w *progressWriter) Write(data []byte) (int, error) {
+	n, err := w.dst.Write(data)
+	if n > 0 {
+		w.written.Add(int64(n))
+		w.lastProgressOffset.Store(int64(time.Since(w.started)))
+	}
+	return n, err
+}
+
+func copyMonitoredDownload(ctx context.Context, cancelCause context.CancelCauseFunc, dst io.Writer, src io.Reader,
+	contentLength, maxBytes int64, deadline time.Time, policy downloadPolicy) error {
+	started := time.Now()
+	progress := &progressWriter{dst: dst, started: started}
+
+	interval := policy.checkInterval
+	if policy.idleTimeout > 0 && policy.idleTimeout/4 < interval {
+		interval = max(policy.idleTimeout/4, time.Millisecond)
+	}
+	if policy.speedGrace > 0 && policy.speedGrace/4 < interval {
+		interval = max(policy.speedGrace/4, time.Millisecond)
+	}
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				elapsed := now.Sub(started)
+				idle := elapsed - time.Duration(progress.lastProgressOffset.Load())
+				if policy.idleTimeout > 0 && idle >= policy.idleTimeout {
+					cancelCause(fmt.Errorf("download stalled for %s without data", policy.idleTimeout))
+					return
+				}
+				if policy.speedGrace <= 0 || policy.minBytesPerSec <= 0 || elapsed < policy.speedGrace {
+					continue
+				}
+				received := progress.written.Load()
+				avgBytesPerSec := float64(received) / elapsed.Seconds()
+				if avgBytesPerSec >= float64(policy.minBytesPerSec) {
+					continue
+				}
+				tooSlow := contentLength <= 0
+				if contentLength > 0 {
+					remainingBytes := contentLength - received
+					remainingTime := deadline.Sub(now)
+					if remainingBytes > 0 && (avgBytesPerSec <= 0 || remainingTime <= 0 ||
+						float64(remainingBytes)/avgBytesPerSec > remainingTime.Seconds()*2) {
+						tooSlow = true
+					}
+				}
+				if tooSlow {
+					cancelCause(fmt.Errorf("download too slow (%d B/s average after %s)", int64(avgBytesPerSec), elapsed.Round(time.Second)))
+					return
+				}
+			}
+		}
+	}()
+
+	_, copyErr := io.Copy(progress, io.LimitReader(src, maxBytes))
+	close(stop)
+	<-done
+	if copyErr != nil {
+		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
+			return cause
+		}
+		return copyErr
+	}
+	return nil
 }
 
 func (c *Client) applyJob(ctx context.Context, job agentproto.Job) (string, error) {

@@ -86,6 +86,10 @@ func (s *Server) withAgent(next http.HandlerFunc) http.HandlerFunc {
 				s.lookupAndSetBlankRegion(r.Context(), serverID, lookupAddress)
 			}
 		}
+		if err := s.store.TouchAgent(r.Context(), serverID); err != nil {
+			s.internalError(w, err)
+			return
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), agentContextKey{}, serverID)))
 	}
 }

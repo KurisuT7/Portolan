@@ -3,13 +3,19 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/KurisuT7/Portolan/internal/cores/corestest"
 	"github.com/KurisuT7/Portolan/internal/model"
+	"github.com/KurisuT7/Portolan/internal/store"
+	"github.com/KurisuT7/Portolan/internal/vault"
 )
 
 func adminSession(t *testing.T, server *Server) (*http.Cookie, string) {
@@ -108,5 +114,113 @@ func TestRealityCreationOffersOnlyClientCompatibleTransports(t *testing.T) {
 	}
 	if recorder := create(25004, "xtls-rprx-vision", "tcp", nil); recorder.Code != http.StatusCreated {
 		t.Fatalf("Vision over TCP: %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestAuthenticatedAgentReportsRefreshOnlineStatus(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "heartbeat.db")
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	secretVault, err := vault.New(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := store.Open(dbPath, secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	github := corestest.GitHub(t, corestest.Release{Core: model.CoreSingBox, Version: "1.14.3", Binary: []byte("sing-box 1.14.3")})
+	server, err := New(Config{
+		Store:         database,
+		AdminToken:    "this-is-a-long-random-admin-token",
+		SecureCookies: false,
+		Cores:         corestest.Client(t, github),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, enrollmentToken, err := server.store.CreateServer(context.Background(), model.Server{Name: "Heartbeat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, agentToken, err := server.store.Enroll(context.Background(), enrollmentToken, "198.51.100.75")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, _ := adminSession(t, server)
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+
+	expireHeartbeat := func() time.Time {
+		stale := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
+		if _, err := rawDB.Exec(`UPDATE servers SET last_seen_at=? WHERE id=?`, stale.Format(time.RFC3339Nano), created.ID); err != nil {
+			t.Fatal(err)
+		}
+		return stale
+	}
+	currentServer := func() model.Server {
+		recorder := httptest.NewRecorder()
+		server.Handler().ServeHTTP(recorder, authenticatedRequest(http.MethodGet, "/api/v1/servers", nil, cookie, ""))
+		var listed struct {
+			Items []model.Server `json:"items"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &listed); err != nil || len(listed.Items) != 1 {
+			t.Fatalf("servers response: %d %s", recorder.Code, recorder.Body.String())
+		}
+		return listed.Items[0]
+	}
+
+	stale := expireHeartbeat()
+	if got := currentServer(); got.AgentStatus != "offline" {
+		t.Fatalf("stale server status = %s, want offline", got.AgentStatus)
+	}
+
+	// Unauthenticated requests must not refresh liveness.
+	unauth := httptest.NewRequest(http.MethodGet, "/api/v1/agent/forwards", nil)
+	unauth.Header.Set("Authorization", "Bearer wrong-token")
+	unauth.Header.Set("X-Portolan-Server-ID", created.ID)
+	unauthRecorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(unauthRecorder, unauth)
+	if unauthRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated forwards returned %d", unauthRecorder.Code)
+	}
+	if got := currentServer(); got.AgentStatus != "offline" || !got.LastSeenAt.Equal(stale) {
+		t.Fatalf("unauthenticated request changed liveness: status=%s last_seen=%s", got.AgentStatus, got.LastSeenAt)
+	}
+
+	// Authenticated status report refreshes liveness without polling jobs/next.
+	statusBody, _ := json.Marshal(model.RuntimeStatus{AppliedRevision: 1, SingBoxVersion: "1.14.3", RealmVersion: "2.9.6", Units: []model.UnitStatus{}})
+	statusReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/status", bytes.NewReader(statusBody))
+	statusReq.Header.Set("Content-Type", "application/json")
+	statusReq.Header.Set("Authorization", "Bearer "+agentToken)
+	statusReq.Header.Set("X-Portolan-Server-ID", created.ID)
+	statusRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusNoContent {
+		t.Fatalf("status report returned %d: %s", statusRec.Code, statusRec.Body.String())
+	}
+	if got := currentServer(); got.AgentStatus != "online" || !got.LastSeenAt.After(stale) {
+		t.Fatalf("status report did not refresh liveness: status=%s last_seen=%s", got.AgentStatus, got.LastSeenAt)
+	}
+
+	// Other authenticated agent endpoints refresh liveness as well.
+	stale = expireHeartbeat()
+	if got := currentServer(); got.AgentStatus != "offline" {
+		t.Fatalf("re-expired server status = %s, want offline", got.AgentStatus)
+	}
+	forwardsReq := httptest.NewRequest(http.MethodGet, "/api/v1/agent/forwards", nil)
+	forwardsReq.Header.Set("Authorization", "Bearer "+agentToken)
+	forwardsReq.Header.Set("X-Portolan-Server-ID", created.ID)
+	forwardsRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(forwardsRec, forwardsReq)
+	if forwardsRec.Code != http.StatusOK {
+		t.Fatalf("forwards returned %d: %s", forwardsRec.Code, forwardsRec.Body.String())
+	}
+	if got := currentServer(); got.AgentStatus != "online" || !got.LastSeenAt.After(stale) {
+		t.Fatalf("forwards request did not refresh liveness: status=%s last_seen=%s", got.AgentStatus, got.LastSeenAt)
 	}
 }
