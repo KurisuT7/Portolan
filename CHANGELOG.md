@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-02
+
+### 修复
+
+- 在线更新核心或 Agent 时，下载耗时超过 2 分钟不再导致服务器被误判为离线：面板改为在所有已认证的 Agent 请求（状态、流量、探测、转发列表等）上刷新在线时间，不再只依赖任务长轮询；Agent 在下载和预检阶段也不再阻塞定时状态上报。
+- 核心与 Agent 安装包下载改为使用独立的非复用 HTTP 连接，不再与日常心跳和状态上报共用连接；同时增加了响应头超时、45 秒无进度中止，以及 60 秒预热后持续极低速且预计无法在超时内完成时的提前中止，避免异常链路长时间卡在「更新中」。
+
 ## [0.4.3] - 2026-11-22
 
 ### 新增
@@ -168,7 +175,8 @@
 - 只有一个管理员账号。
 - 节点只支持使用 systemd 的 x86_64/aarch64 Linux。
 
-[Unreleased]: https://github.com/KurisuT7/Portolan/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/KurisuT7/Portolan/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.4
 [0.4.3]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.3
 [0.4.2]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.2
 [0.4.1]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.1
