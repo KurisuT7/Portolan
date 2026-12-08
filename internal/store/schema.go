@@ -87,7 +87,9 @@ CREATE TABLE IF NOT EXISTS admin_totp (
   enabled_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_server_state ON jobs(server_id, state, created_at);
-CREATE INDEX IF NOT EXISTS idx_jobs_server_type ON jobs(server_id, type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_server_type_latest ON jobs(server_id, type, created_at DESC, id DESC);
+DROP INDEX IF EXISTS idx_jobs_server_type;
 CREATE TABLE IF NOT EXISTS forward_probes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   forward_id TEXT NOT NULL REFERENCES forwards(id) ON DELETE CASCADE,

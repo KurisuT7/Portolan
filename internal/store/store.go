@@ -26,10 +26,12 @@ var (
 )
 
 type Store struct {
-	wakeMu  sync.Mutex
-	waiters map[string]map[chan struct{}]struct{}
-	db      *sql.DB
-	vault   *vault.Vault
+	wakeMu    sync.Mutex
+	waiters   map[string]map[chan struct{}]struct{}
+	pruneMu   sync.Mutex
+	lastPrune time.Time
+	db        *sql.DB
+	vault     *vault.Vault
 }
 
 type NodeSummary struct {

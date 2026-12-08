@@ -12,12 +12,17 @@ import (
 	"github.com/KurisuT7/Portolan/internal/model"
 )
 
+const (
+	jobRetention     = 30 * 24 * time.Hour
+	jobPruneInterval = time.Hour
+)
+
 func (s *Store) ListJobs(ctx context.Context, limit int) ([]JobSummary, error) {
 	if limit < 1 || limit > 200 {
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,server_id,type,state,result,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')
-	  FROM jobs ORDER BY created_at DESC LIMIT ?`, limit)
+	  FROM jobs ORDER BY created_at DESC,id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -42,10 +47,11 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]JobSummary, error) {
 // how that snapshot compares with the release the Agent reports as active.
 func (s *Store) LatestSyncs(ctx context.Context) ([]JobSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT j.id,j.server_id,j.type,j.state,j.result,j.created_at,
-		COALESCE(j.started_at,''),COALESCE(j.finished_at,''),j.revision,r.applied_revision FROM jobs j
+		COALESCE(j.started_at,''),COALESCE(j.finished_at,''),j.revision,r.applied_revision
+		FROM servers s
+		JOIN jobs j ON j.id=(SELECT latest.id FROM jobs latest
+		WHERE latest.server_id=s.id AND latest.type='sync' ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
 		LEFT JOIN agent_runtime r ON r.server_id=j.server_id
-		WHERE j.type='sync' AND j.id=(SELECT id FROM jobs
-		WHERE server_id=j.server_id AND type='sync' ORDER BY created_at DESC,id DESC LIMIT 1)
 		ORDER BY j.created_at DESC,j.id DESC`)
 	if err != nil {
 		return nil, err
@@ -224,8 +230,9 @@ func (s *Store) CompleteJob(ctx context.Context, serverID, jobID string, success
 	if len(result) > 4096 {
 		result = result[:4096]
 	}
+	now := time.Now().UTC()
 	changed, err := s.db.ExecContext(ctx, `UPDATE jobs SET state=?,result=?,finished_at=? WHERE id=? AND server_id=? AND state='running'`,
-		state, result, time.Now().UTC().Format(time.RFC3339Nano), jobID, serverID)
+		state, result, now.Format(time.RFC3339Nano), jobID, serverID)
 	if err != nil {
 		return err
 	}
@@ -233,7 +240,49 @@ func (s *Store) CompleteJob(ctx context.Context, serverID, jobID string, success
 	if count != 1 {
 		return ErrNotFound
 	}
+	return s.maybePruneJobs(ctx, now)
+}
+
+func (s *Store) maybePruneJobs(ctx context.Context, now time.Time) error {
+	s.pruneMu.Lock()
+	due := s.lastPrune.IsZero() || now.Sub(s.lastPrune) >= jobPruneInterval || now.Before(s.lastPrune)
+	s.pruneMu.Unlock()
+	if !due {
+		return nil
+	}
+	if err := s.pruneJobs(ctx, now); err != nil {
+		return err
+	}
+	s.pruneMu.Lock()
+	s.lastPrune = now
+	s.pruneMu.Unlock()
 	return nil
+}
+
+// pruneJobs removes terminal jobs older than jobRetention while keeping
+// active jobs, the latest status job per server and type, and the highest
+// sync revision per server so revision monotonicity survives clock steps.
+func (s *Store) pruneJobs(ctx context.Context, now time.Time) error {
+	cutoff := now.UTC().Add(-jobRetention).Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `WITH protected_types(type) AS (VALUES ('sync'),(?),(?),(?))
+		DELETE FROM jobs
+		WHERE created_at < ?
+		AND state IN ('succeeded','failed')
+		AND id NOT IN (
+			SELECT id FROM (
+				SELECT (SELECT latest.id FROM jobs latest
+					WHERE latest.server_id=s.id AND latest.type=t.type
+					ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1) AS id
+				FROM servers s
+				CROSS JOIN protected_types t
+				UNION
+				SELECT (SELECT rev.id FROM jobs rev
+					WHERE rev.server_id=s.id AND rev.type='sync'
+					ORDER BY rev.revision DESC,rev.created_at DESC,rev.id DESC LIMIT 1) AS id
+				FROM servers s
+			) WHERE id IS NOT NULL
+		)`, model.CoreSingBox.JobType(), model.CoreRealm.JobType(), agentproto.AgentUpdateJob, cutoff)
+	return err
 }
 
 func (s *Store) desiredState(ctx context.Context, serverID string) (agentproto.SyncPayload, error) {
