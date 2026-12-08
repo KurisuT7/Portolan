@@ -53,6 +53,8 @@ go test ./cmd/... ./internal/...
 npm run lint
 npx tsc --noEmit
 npm test
+for script in scripts/*.sh; do sh -n "$script"; done
+shellcheck scripts/*.sh
 ```
 
 `npm test` 会先构建控制台。改动协议或配置生成时，还要用真实的 sing-box 检查生成的配置：

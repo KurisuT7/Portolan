@@ -14,7 +14,6 @@ config_dir=/etc/portolan-panel
 env_file=$config_dir/panel.env
 state_dir=/var/lib/portolan-panel
 unit=/etc/systemd/system/portolan-panel.service
-update_units="portolan-panel-update.service portolan-panel-update.path"
 # The panel writes update requests into its own state directory; the updater
 # keeps its status in a root-owned directory the panel can only read.
 request_file=$state_dir/update-request
@@ -144,7 +143,7 @@ download() {
 
 # Pick the files to install: an extracted archive next to this script, an
 # archive given with --archive, or a verified download.
-script_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)
+script_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || script_dir=""
 if [ -z "$archive" ] && [ -z "$version" ] && [ -n "$script_dir" ] && [ "$script_dir" != "$prefix" ] &&
   [ -x "$script_dir/portolan-panel" ] && [ -d "$script_dir/downloads" ]; then
   source_dir=$script_dir
@@ -172,7 +171,9 @@ else
   mkdir "$tmp_dir/archive"
   tar -xzf "$archive" -C "$tmp_dir/archive"
   source_dir=$(find "$tmp_dir/archive" -mindepth 1 -maxdepth 1 -type d -name 'portolan_*' -print -quit)
-  [ -n "$source_dir" ] && [ -x "$source_dir/portolan-panel" ] || die "the archive layout is unexpected"
+  if [ -z "$source_dir" ] || [ ! -x "$source_dir/portolan-panel" ]; then
+    die "the archive layout is unexpected"
+  fi
   # The release's own installer knows the files and services it ships.
   if [ -f "$source_dir/install-panel.sh" ]; then
     if [ -n "$public_url" ]; then
@@ -252,7 +253,7 @@ for file in install-agent.sh portolan-agent-linux-amd64 portolan-agent-linux-arm
   install -o root -g root -m 0755 "$source_dir/downloads/$file" "$prefix/downloads/$file"
 done
 install -o root -g root -m 0644 "$source_dir/portolan-panel.service" "$unit"
-for file in $update_units; do
+for file in portolan-panel-update.service portolan-panel-update.path; do
   install -o root -g root -m 0644 "$source_dir/$file" "/etc/systemd/system/$file"
 done
 install -d -o root -g root -m 0755 "$status_dir"

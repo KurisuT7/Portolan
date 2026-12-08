@@ -48,8 +48,9 @@ and tests over prose; when they disagree, fix the prose in the same change.
   `document.documentElement.scrollWidth`, and confirm no Content-Security-Policy violations.
 - Dependency changes: run `npm audit` or review the Go module diff, and assess findings against what
   the release actually ships (the panel serves only static console files).
-- Installer or release changes: run `sh -n` on the scripts and the focused Node tests; the CI install
-  job exercises a real systemd install, upgrade, and container run.
+- Installer or release changes: run `sh -n` on `scripts/*.sh`, `shellcheck scripts/*.sh`, and the
+  focused Node tests; the CI install job exercises a real systemd install, upgrade, and container
+  run.
 - Documentation-only edits need content, link, and diff review, not builds.
 - Before handoff, run `git diff --check` and review the complete diff.
 

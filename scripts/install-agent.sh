@@ -122,8 +122,12 @@ tar -xzf "$sing_archive" -C "$tmp_dir/sing"
 tar -xzf "$realm_archive" -C "$tmp_dir/realm"
 sing_binary=$(find "$tmp_dir/sing" -type f -name sing-box -print -quit)
 realm_binary=$(find "$tmp_dir/realm" -type f -name realm -print -quit)
-[ -n "$sing_binary" ] && [ -f "$sing_binary" ] || die "sing-box archive layout is unexpected"
-[ -n "$realm_binary" ] && [ -f "$realm_binary" ] || die "Realm archive layout is unexpected"
+if [ -z "$sing_binary" ] || [ ! -f "$sing_binary" ]; then
+  die "sing-box archive layout is unexpected"
+fi
+if [ -z "$realm_binary" ] || [ ! -f "$realm_binary" ]; then
+  die "Realm archive layout is unexpected"
+fi
 
 # The new cores must run on this host and accept the active configuration
 # before anything changes.

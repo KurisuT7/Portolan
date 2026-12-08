@@ -60,8 +60,11 @@ jobs:
       - run: npm run lint
       - run: npx tsc --noEmit
       - run: npm test
-      - name: Check shell syntax
-        run: for script in scripts/*.sh; do sh -n "$script"; done
+      - name: Check shell scripts
+        run: |
+          for script in scripts/*.sh; do sh -n "$script"; done
+          command -v shellcheck >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
+          shellcheck scripts/*.sh
 
   install:
     name: Install from release archive
