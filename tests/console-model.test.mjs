@@ -80,7 +80,7 @@ test("fleet index resolves targets and surfaces only actionable problems", () =>
   const index = buildIndex(fleet);
   assert.equal(index.config.get("a").id, "j2");
   assert.deepEqual(index.forwardsByIngress.get("a").map((item) => item.id), ["f1", "f2"]);
-  assert.deepEqual(forwardTarget(forwards[0], index), { node: nodes[0], server: servers[1], title: "目标节点", kind: "Snell", endpoint: "203.0.113.2:443" });
+  assert.deepEqual(forwardTarget(forwards[0], index), { node: nodes[0], server: servers[1], hops: [], title: "目标节点", kind: "Snell", endpoint: "203.0.113.2:443" });
   assert.equal(forwardTarget(forwards[1], index).endpoint, "[2001:db8::1]:80");
   assert.equal(targetsServer(forwards[0], "b", index), true);
   assert.equal(targetsServer(forwards[1], "b", index), false);
@@ -89,6 +89,41 @@ test("fleet index resolves targets and surfaces only actionable problems", () =>
   assert.deepEqual(items.map((item) => [item.key, item.tone]), [["config:a", "bad"], ["agent:b", "bad"], ["agent:c", "neutral"], ["probe:f2", "bad"]]);
   assert.equal(items.find((item) => item.key === "probe:f2").detail, "目标不可达 · 连接超时");
   assert.deepEqual(attentionItems(fleet, index, { servers: "x", probes: "y" }, now), []);
+});
+
+test("forwardTarget follows target_forward_id and legacy chains with cycle guard", () => {
+  const servers = [
+    { id: "a", name: "入口 A", address: "203.0.113.1", agent_status: "online", last_seen_at: fresh, egress_ipv4: true, egress_ipv6: false },
+    { id: "b", name: "中转 B", address: "203.0.113.2", agent_status: "online", last_seen_at: fresh, egress_ipv4: true, egress_ipv6: false },
+    { id: "c", name: "落地 C", address: "203.0.113.3", agent_status: "online", last_seen_at: fresh, egress_ipv4: true, egress_ipv6: false },
+  ];
+  const nodes = [
+    { id: "n1", server_id: "c", name: "落地 SS", protocol: "shadowsocks", listen_port: 24443, enabled: true, managed: true, profile: "aes-256-gcm" },
+  ];
+  const forwards = [
+    { id: "hop-b", ingress_server_id: "b", name: "B -> C", listen_port: 22001, networks: ["tcp"], target_host: "203.0.113.3", target_port: 24443, target_server_id: "c", target_node_id: "n1", engine: "realm", enabled: true },
+    { id: "hop-a", ingress_server_id: "a", name: "A -> B", listen_port: 21001, networks: ["tcp"], target_host: "203.0.113.2", target_port: 22001, target_server_id: "b", target_forward_id: "hop-b", target_server_port: 22001, engine: "realm", enabled: true },
+    { id: "legacy-a", ingress_server_id: "a", name: "旧链 A -> B", listen_port: 21002, networks: ["tcp"], target_host: "203.0.113.2", target_port: 22001, target_server_id: "b", target_server_port: 22001, engine: "realm", enabled: true },
+    { id: "cyc-1", ingress_server_id: "a", name: "环 1", listen_port: 23001, networks: ["tcp"], target_host: "203.0.113.2", target_port: 23002, target_server_id: "b", target_forward_id: "cyc-2", engine: "realm", enabled: true },
+    { id: "cyc-2", ingress_server_id: "b", name: "环 2", listen_port: 23002, networks: ["tcp"], target_host: "203.0.113.1", target_port: 23001, target_server_id: "a", target_forward_id: "cyc-1", engine: "realm", enabled: true },
+  ];
+  const index = buildIndex({ servers, nodes, forwards, probes: [], config: [], cores: noCores, traffic: noTraffic });
+
+  const chained = forwardTarget(forwards[1], index);
+  assert.equal(chained.node?.id, "n1");
+  assert.equal(chained.server?.id, "c");
+  assert.deepEqual(chained.hops.map((h) => h.id), ["hop-b"]);
+  assert.equal(chained.title, "落地 SS");
+  assert.equal(chained.kind, "2 跳 · Shadowsocks");
+  assert.equal(chained.endpoint, "203.0.113.2:22001");
+
+  const legacy = forwardTarget(forwards[2], index);
+  assert.equal(legacy.node?.id, "n1");
+  assert.deepEqual(legacy.hops.map((h) => h.id), ["hop-b"]);
+
+  const cyclic = forwardTarget(forwards[3], index);
+  assert.equal(cyclic.node, undefined);
+  assert.deepEqual(cyclic.hops.map((h) => h.id), ["cyc-2"]);
 });
 
 test("regions accept GeoIP and hand-written formats", () => {

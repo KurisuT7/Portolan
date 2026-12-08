@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Activity, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Fragment, useEffect, useState } from "react";
+import { Activity, ArrowRight, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { ApiForward, ApiForwardProbeHistory, ProbeHistoryRange } from "../lib/api";
 import { serverEndpoint } from "../lib/endpoints";
 import { forwardTarget, regionParts, routeState } from "../lib/fleet";
@@ -25,7 +25,7 @@ const ranges: ReadonlyArray<{ value: ProbeHistoryRange; label: string }> = [
 ];
 
 export function ForwardPage({ id }: { id: string }) {
-  const { errors, index, now, refresh } = useFleet();
+  const { data, errors, index, now, refresh } = useFleet();
   const link = useNodeLink();
   const [dialog, setDialog] = useState<"edit" | "delete" | null>(null);
   const [probing, setProbing] = useState(false);
@@ -48,6 +48,7 @@ export function ForwardPage({ id }: { id: string }) {
   const config = configurationState(index.config.get(forward.ingress_server_id), !!errors.config, now, forward.updated_at);
   const measurable = forward.enabled && forward.networks.includes("tcp");
   const failure = probe.tone === "bad" ? latest?.last_error : "";
+  const dependents = data.forwards.filter((item) => item.target_forward_id === forward.id);
 
   async function probeNow() {
     setProbing(true);
@@ -113,6 +114,28 @@ export function ForwardPage({ id }: { id: string }) {
           {latest && <span className="sub">最近检测 {relativeTime(latest.checked_at, now)}</span>}
         </div>
       </div>
+      {target.hops.length > 0 && (
+        <div className="route-chain" aria-label="多跳转发链路">
+          <span className="route-label">链路</span>
+          <div className="route-path">
+            <span><em>{regionParts(ingress?.region).code || "··"}</em>{ingress?.name ?? "未知服务器"}</span>
+            {target.hops.map((hop) => {
+              const hopServer = index.servers.get(hop.ingress_server_id);
+              return (
+                <Fragment key={hop.id}>
+                  <ArrowRight size={13} aria-hidden="true" />
+                  <a href={routeHref({ page: "forward", id: hop.id })}>
+                    <em>{regionParts(hopServer?.region).code || "··"}</em>
+                    {hopServer?.name ?? "未知服务器"} · {hop.name}
+                  </a>
+                </Fragment>
+              );
+            })}
+            <ArrowRight size={13} aria-hidden="true" />
+            <span><em>{regionParts(target.server?.region).code || "··"}</em>{target.title}</span>
+          </div>
+        </div>
+      )}
       {failure && (
         <div className="notice tone-bad">
           <div className="notice-body">
@@ -129,7 +152,10 @@ export function ForwardPage({ id }: { id: string }) {
         <ConfirmDelete
           title="删除转发"
           name={forward.name}
-          description="入口 Agent 应用后停止监听该端口，目标节点不受影响。"
+          description={dependents.length
+            ? `仍有 ${dependents.length} 条上游转发指向这条转发（${dependents.map((item) => item.name).join("、")}）。请先修改或删除这些转发。`
+            : "入口 Agent 应用后停止监听该端口，目标节点不受影响。"}
+          disabled={dependents.length > 0}
           onClose={() => setDialog(null)}
           onConfirm={async () => {
             await api.deleteForward(forward.id);

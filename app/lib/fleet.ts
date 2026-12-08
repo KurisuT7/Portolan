@@ -46,16 +46,84 @@ export function buildIndex(fleet: Fleet) {
   };
 }
 
+const maxForwardChainDepth = 16;
+
+function nextChainedForward(forward: ApiForward, index: FleetIndex): ApiForward | undefined {
+  if (forward.target_forward_id) {
+    return index.forwards.get(forward.target_forward_id);
+  }
+  if (!forward.target_node_id && forward.target_server_id) {
+    const port = forward.target_server_port || forward.target_port;
+    const candidates = index.forwardsByIngress.get(forward.target_server_id) ?? [];
+    return candidates.find((item) => item.id !== forward.id && item.listen_port === port);
+  }
+  return undefined;
+}
+
 export function forwardTarget(forward: ApiForward, index: FleetIndex) {
-  const node = forward.target_node_id ? index.nodes.get(forward.target_node_id) : undefined;
-  const server = index.servers.get(node?.server_id || forward.target_server_id || "");
+  const visited = new Set<string>([forward.id]);
+  const hops: ApiForward[] = [];
+  let current = forward;
+  while (hops.length < maxForwardChainDepth) {
+    const next = nextChainedForward(current, index);
+    if (!next || visited.has(next.id)) break;
+    visited.add(next.id);
+    hops.push(next);
+    current = next;
+  }
+  const node = current.target_node_id ? index.nodes.get(current.target_node_id) : undefined;
+  const server = index.servers.get(node?.server_id || current.target_server_id || "");
+  const terminalKind = node ? protocolLabels[node.protocol] : server ? "服务器端口" : "自定义地址";
   return {
     node,
     server,
-    title: node?.name || server?.name || forward.target_host,
-    kind: node ? protocolLabels[node.protocol] : server ? "服务器端口" : "自定义地址",
+    hops,
+    title: node?.name || server?.name || current.target_host,
+    kind: hops.length > 0 ? `${hops.length + 1} 跳 · ${terminalKind}` : terminalKind,
     endpoint: formatEndpoint(forward.target_host, forward.target_port),
   };
+}
+
+// Returns true when pointing sourceId to candidateId would form a cycle.
+export function wouldCycleForward(sourceId: string | undefined, candidateId: string, index: FleetIndex) {
+  if (!sourceId) return false;
+  if (sourceId === candidateId) return true;
+  const visited = new Set<string>([sourceId]);
+  let current = index.forwards.get(candidateId);
+  for (let depth = 0; current && depth < maxForwardChainDepth; depth++) {
+    if (visited.has(current.id)) return true;
+    visited.add(current.id);
+    const next = nextChainedForward(current, index);
+    if (!next) return false;
+    if (next.id === sourceId) return true;
+    current = next;
+  }
+  return false;
+}
+
+export function groupForwardsByServer(forwards: ApiForward[], servers: ApiServer[]) {
+  const byServer = groupBy(forwards, (forward) => forward.ingress_server_id);
+  const groups: { serverId: string; serverName: string; forwards: ApiForward[] }[] = [];
+  const seen = new Set<string>();
+  for (const server of servers) {
+    const list = byServer.get(server.id);
+    if (list?.length) {
+      groups.push({ serverId: server.id, serverName: server.name, forwards: list });
+      seen.add(server.id);
+    }
+  }
+  for (const [serverId, list] of byServer) {
+    if (!seen.has(serverId)) groups.push({ serverId, serverName: "未知服务器", forwards: list });
+  }
+  return groups;
+}
+
+export function formatForwardOption(forward: ApiForward, port = forward.listen_port) {
+  return [
+    forward.name,
+    `:${port}`,
+    ...(forward.enabled ? [] : ["已停用"]),
+  ].join(" · ");
 }
 
 // The probe measures ingress-to-target reachability only; a route whose
@@ -68,8 +136,9 @@ export function routeState(forward: ApiForward, index: FleetIndex, unavailable: 
 }
 
 export function targetsServer(forward: ApiForward, serverId: string, index: FleetIndex) {
+  const nextForward = forward.target_forward_id ? index.forwards.get(forward.target_forward_id) : undefined;
   const node = forward.target_node_id ? index.nodes.get(forward.target_node_id) : undefined;
-  return (node?.server_id || forward.target_server_id) === serverId;
+  return (nextForward?.ingress_server_id || node?.server_id || forward.target_server_id) === serverId;
 }
 
 export type Attention = { key: string; tone: StatusTone; title: string; detail: string; route: Route };

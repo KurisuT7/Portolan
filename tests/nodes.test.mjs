@@ -138,4 +138,8 @@ test("batchClientExports keeps links and Surge lines separated and skips singlet
     { format: "link", label: "复制全部链接（2）", value: `${reality.uri}\n${ss.uri}`, count: 2 },
     { format: "surge", label: "复制全部 Surge 配置（2）", value: `${ss.surge_line}\n${snell.surge_line}`, count: 2 },
   ]);
+  assert.deepEqual(batchClientExports([reality, snell], 1), [
+    { format: "link", label: "复制全部链接（1）", value: reality.uri, count: 1 },
+    { format: "surge", label: "复制全部 Surge 配置（1）", value: snell.surge_line, count: 1 },
+  ]);
 });

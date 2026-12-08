@@ -395,8 +395,8 @@ const (
 )
 
 // Forward listens on ListenPort of the ingress server and dials TargetHost and
-// TargetPort. A server or node target also records TargetServerPort, the host
-// port on the target server, which NAT port forwarding maps to TargetPort.
+// TargetPort. A server, node or forward target also records TargetServerPort,
+// the host port on the target server, which NAT port forwarding maps to TargetPort.
 type Forward struct {
 	ID               string        `json:"id"`
 	IngressServerID  string        `json:"ingress_server_id"`
@@ -407,6 +407,7 @@ type Forward struct {
 	TargetPort       uint16        `json:"target_port"`
 	TargetServerID   string        `json:"target_server_id,omitempty"`
 	TargetNodeID     string        `json:"target_node_id,omitempty"`
+	TargetForwardID  string        `json:"target_forward_id,omitempty"`
 	TargetServerPort uint16        `json:"target_server_port,omitempty"`
 	Engine           ForwardEngine `json:"engine"`
 	Enabled          bool          `json:"enabled"`
@@ -541,6 +542,12 @@ func (f Forward) Validate() error {
 	target := NormalizeHost(f.TargetHost)
 	if len(target) > 253 || (net.ParseIP(target) == nil && !hostPattern.MatchString(target)) {
 		return errors.New("forward target host is invalid")
+	}
+	if f.TargetNodeID != "" && f.TargetForwardID != "" {
+		return errors.New("forward cannot target both a node and another forward")
+	}
+	if f.TargetForwardID != "" && f.ID != "" && f.TargetForwardID == f.ID {
+		return errors.New("forward cannot target itself")
 	}
 	if f.TargetServerID != "" && f.TargetServerID == f.IngressServerID && f.ServicePort() == f.ListenPort {
 		return errors.New("forward cannot target its own listening port")

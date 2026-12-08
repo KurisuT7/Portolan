@@ -1,10 +1,10 @@
 "use client";
 
 import { Fragment, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUpDown, Check, Plus } from "lucide-react";
+import { ArrowRight, ArrowUpDown, Check, Download, Plus } from "lucide-react";
 import { ApiError, type ApiForward, type ForwardInput } from "../lib/api";
 import { displayPort, serverEndpoint } from "../lib/endpoints";
-import { forwardTarget, regionParts, routeState } from "../lib/fleet";
+import { formatForwardOption, forwardTarget, groupForwardsByServer, regionParts, routeState, wouldCycleForward } from "../lib/fleet";
 import { byteLength, milliseconds, percent } from "../lib/format";
 import { natPortHint } from "../lib/nat";
 import { formatNodeOption, groupNodesByServer } from "../lib/nodes";
@@ -13,6 +13,7 @@ import { routeHref } from "../lib/routing";
 import { configurationState } from "../lib/status";
 import { cycleWord, formatBytes, portsCounted, totalBytes, trafficOf } from "../lib/traffic";
 import { api, errorText, useFleet } from "./data";
+import { BatchExportDialog } from "./export";
 import { useHistory } from "./history";
 import { navigate } from "./hooks";
 import { NodeLinkButton, useNodeLink } from "./nodes";
@@ -37,13 +38,16 @@ export function ForwardsPage({ server }: { server?: string }) {
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [sorting, setSorting] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const needle = query.trim().toLowerCase();
   const rows = data.forwards.filter((forward) => {
     if (server && forward.ingress_server_id !== server) return false;
     const target = forwardTarget(forward, index);
-    const text = [forward.name, forward.listen_port, index.servers.get(forward.ingress_server_id)?.name, target.title, target.endpoint].join(" ");
+    const hopNames = target.hops.map((hop) => `${hop.name} ${index.servers.get(hop.ingress_server_id)?.name ?? ""}`);
+    const text = [forward.name, forward.listen_port, index.servers.get(forward.ingress_server_id)?.name, ...hopNames, target.title, target.endpoint].join(" ");
     return text.toLowerCase().includes(needle);
   });
+  const exportableRows = rows.filter((forward) => forward.enabled && !!forwardTarget(forward, index).node);
   const disabled = data.forwards.filter((forward) => !forward.enabled).length;
   function move(active: string, over: string) {
     const order = moveWithin(data.forwards.map((forward) => forward.id), rows.map((forward) => forward.id), active, over);
@@ -58,6 +62,9 @@ export function ForwardsPage({ server }: { server?: string }) {
           <button className="btn btn-primary" onClick={() => setSorting(false)}><Check size={16} />完成</button>
         ) : (
           <>
+            <button className="btn" disabled={!!errors.forwards || !exportableRows.length} onClick={() => setExporting(true)}>
+              <Download size={16} />批量导出
+            </button>
             <button className="btn" disabled={!!errors.forwards || data.forwards.length < 2} onClick={() => setSorting(true)}>
               <ArrowUpDown size={16} />排序
             </button>
@@ -78,6 +85,13 @@ export function ForwardsPage({ server }: { server?: string }) {
         <Empty>{errors.forwards ? "暂时无法读取转发。" : needle || server ? "没有匹配的转发" : "转发把入口服务器的端口连到目标节点或任意地址。"}</Empty>
       )}
       {creating && <ForwardForm ingressId={server} onClose={() => setCreating(false)} />}
+      {exporting && (
+        <BatchExportDialog
+          title={`批量导出转发（${exportableRows.length}）`}
+          targets={exportableRows.map((forward) => ({ kind: "forward", id: forward.id }))}
+          onClose={() => setExporting(false)}
+        />
+      )}
     </>
   );
 }
@@ -125,6 +139,15 @@ function RouteCard({ forward, link }: { forward: ApiForward; link: ReturnType<ty
       </div>
       <div className="route-path">
         <span><em>{regionParts(ingress?.region).code || "··"}</em>{ingress?.name ?? "未知服务器"}</span>
+        {target.hops.map((hop) => {
+          const hopServer = index.servers.get(hop.ingress_server_id);
+          return (
+            <Fragment key={hop.id}>
+              <ArrowRight size={13} aria-hidden="true" />
+              <span><em>{regionParts(hopServer?.region).code || "··"}</em>{hopServer?.name ?? hop.name}</span>
+            </Fragment>
+          );
+        })}
         <ArrowRight size={13} aria-hidden="true" />
         <span><em>{regionParts(target.server?.region).code || "··"}</em>{target.title}</span>
       </div>
@@ -156,21 +179,29 @@ function RouteCard({ forward, link }: { forward: ApiForward; link: ReturnType<ty
   );
 }
 
-type TargetKind = "node" | "server" | "host";
+type TargetKind = "node" | "forward" | "server" | "host";
 
 export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForward; ingressId?: string; onClose: () => void }) {
   const { data, errors, index, now, refresh } = useFleet();
+  const link = useNodeLink();
   const firstIngress = initial?.ingress_server_id || ingressId || data.servers[0]?.id || "";
   const remoteNodes = data.nodes.filter((node) => node.server_id !== firstIngress);
+  const candidateForwards = data.forwards.filter((item) => !wouldCycleForward(initial?.id, item.id, index));
+  const remoteForwards = candidateForwards.filter((item) => item.ingress_server_id !== firstIngress);
   const [ingress, setIngress] = useState(firstIngress);
   const [name, setName] = useState(initial?.name ?? "");
   const [port, setPort] = useState(initial ? String(initial.listen_port) : "");
-  const [kind, setKind] = useState<TargetKind>(initial ? (initial.target_node_id ? "node" : initial.target_server_id ? "server" : "host") : data.nodes.length ? "node" : "host");
+  const [kind, setKind] = useState<TargetKind>(
+    initial
+      ? (initial.target_forward_id ? "forward" : initial.target_node_id ? "node" : initial.target_server_id ? "server" : "host")
+      : data.nodes.length ? "node" : candidateForwards.length ? "forward" : "host",
+  );
   const [targetNode, setTargetNode] = useState(initial?.target_node_id || (remoteNodes.find((node) => node.managed) ?? remoteNodes[0] ?? data.nodes[0])?.id || "");
+  const [targetForward, setTargetForward] = useState(initial?.target_forward_id || (remoteForwards[0] ?? candidateForwards[0])?.id || "");
   const [targetServer, setTargetServer] = useState(initial?.target_server_id || (data.servers.find((server) => server.id !== firstIngress) ?? data.servers[0])?.id || "");
-  const [host, setHost] = useState(initial && !initial.target_node_id && !initial.target_server_id ? initial.target_host : "");
+  const [host, setHost] = useState(initial && !initial.target_node_id && !initial.target_forward_id && !initial.target_server_id ? initial.target_host : "");
   // A server target names the host port on that server; a custom address the port to dial.
-  const [targetPort, setTargetPort] = useState(initial && !initial.target_node_id
+  const [targetPort, setTargetPort] = useState(initial && !initial.target_node_id && !initial.target_forward_id
     ? String(initial.target_server_id ? initial.target_server_port || initial.target_port : initial.target_port) : "");
   const [networks, setNetworks] = useState<ApiForward["networks"]>(initial?.networks ?? ["tcp", "udp"]);
   const [engine, setEngine] = useState<ApiForward["engine"]>(initial?.engine ?? "realm");
@@ -180,8 +211,16 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   const [saved, setSaved] = useState<ApiForward | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const groups = groupNodesByServer(data.nodes, data.servers);
+  const forwardGroups = groupForwardsByServer(candidateForwards, data.servers);
+  const selectedForward = index.forwards.get(targetForward);
   const ingressName = index.servers.get(ingress)?.name ?? "入口";
-  const targetName = kind === "node" ? index.nodes.get(targetNode)?.name : kind === "server" ? index.servers.get(targetServer)?.name : host.trim();
+  const targetName = kind === "node"
+    ? index.nodes.get(targetNode)?.name
+    : kind === "forward"
+      ? selectedForward?.name
+      : kind === "server"
+        ? index.servers.get(targetServer)?.name
+        : host.trim();
   const suggestedName = `${ingressName} → ${targetName || "目标"}`;
   const moved = !!initial && ingress !== initial.ingress_server_id;
 
@@ -204,6 +243,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
       engine,
       enabled,
       ...(kind === "node" ? { target_node_id: targetNode }
+        : kind === "forward" ? { target_forward_id: targetForward }
         : kind === "server" ? { target_server_id: targetServer, target_server_port: Number(targetPort) }
         : { target_host: host.trim(), target_port: Number(targetPort) }),
     };
@@ -228,36 +268,56 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
 
   if (saved) {
     const endpoint = serverEndpoint(index.servers.get(saved.ingress_server_id), saved.listen_port);
+    const savedTarget = forwardTarget(saved, index);
     const ingressConfig = configurationState(index.config.get(saved.ingress_server_id), !!errors.config, now, saved.updated_at);
     const previousConfig = moved && initial ? configurationState(index.config.get(initial.ingress_server_id), !!errors.config, now, saved.updated_at) : null;
+    const reroutedIngressIds = initial && (saved.listen_port !== initial.listen_port || saved.ingress_server_id !== initial.ingress_server_id)
+      ? [...new Set(data.forwards.filter((item) => item.target_forward_id === saved.id).map((item) => item.ingress_server_id))]
+        .filter((id) => id !== saved.ingress_server_id && id !== initial.ingress_server_id)
+      : [];
     return (
-      <Dialog title={initial ? "已保存" : "转发已创建"} onClose={onClose}>
-        <div className="dialog-body">
-          <div className="saved"><Check size={18} aria-hidden="true" /><strong>{saved.name}</strong></div>
-          {endpoint && saved.enabled && (
-            <div className="endpoint-hero">
-              <Address value={endpoint} />
-              <CopyButton value={endpoint} label="复制入口地址">复制</CopyButton>
-            </div>
-          )}
-          <dl className="facts facts-compact">
-            <div>
-              <dt>{index.servers.get(saved.ingress_server_id)?.name ?? "入口"}</dt>
-              <dd><Status tone={ingressConfig.tone}>{ingressConfig.label}</Status></dd>
-            </div>
-            {previousConfig && initial && (
-              <div>
-                <dt>{index.servers.get(initial.ingress_server_id)?.name ?? "原入口"}（移除旧规则）</dt>
-                <dd><Status tone={previousConfig.tone}>{previousConfig.label}</Status></dd>
+      <>
+        <Dialog title={initial ? "已保存" : "转发已创建"} onClose={onClose}>
+          <div className="dialog-body">
+            <div className="saved"><Check size={18} aria-hidden="true" /><strong>{saved.name}</strong></div>
+            {endpoint && saved.enabled && (
+              <div className="endpoint-hero">
+                <Address value={endpoint} />
+                <CopyButton value={endpoint} label="复制入口地址">复制</CopyButton>
+                {savedTarget.node && (
+                  <NodeLinkButton link={link} node={savedTarget.node} forward={saved} label="复制客户端链接" title="复制客户端链接，地址和端口已替换为此入口" />
+                )}
               </div>
             )}
-          </dl>
-        </div>
-        <div className="dialog-footer">
-          {!initial && <button className="btn" onClick={() => { onClose(); navigate({ page: "forward", id: saved.id }); }}>查看详情</button>}
-          <button className="btn btn-primary" onClick={onClose}>完成</button>
-        </div>
-      </Dialog>
+            <dl className="facts facts-compact">
+              <div>
+                <dt>{index.servers.get(saved.ingress_server_id)?.name ?? "入口"}</dt>
+                <dd><Status tone={ingressConfig.tone}>{ingressConfig.label}</Status></dd>
+              </div>
+              {previousConfig && initial && (
+                <div>
+                  <dt>{index.servers.get(initial.ingress_server_id)?.name ?? "原入口"}（移除旧规则）</dt>
+                  <dd><Status tone={previousConfig.tone}>{previousConfig.label}</Status></dd>
+                </div>
+              )}
+              {reroutedIngressIds.map((id) => {
+                const config = configurationState(index.config.get(id), !!errors.config, now, saved.updated_at);
+                return (
+                  <div key={id}>
+                    <dt>{index.servers.get(id)?.name ?? "上游入口"}（上游转发）</dt>
+                    <dd><Status tone={config.tone}>{config.label}</Status></dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </div>
+          <div className="dialog-footer">
+            {!initial && <button className="btn" onClick={() => { onClose(); navigate({ page: "forward", id: saved.id }); }}>查看详情</button>}
+            <button className="btn btn-primary" onClick={onClose}>完成</button>
+          </div>
+        </Dialog>
+        {link.dialog}
+      </>
     );
   }
 
@@ -284,6 +344,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
               onChange={setKind}
               options={[
                 ...(data.nodes.length ? [{ value: "node" as const, label: "协议节点" }] : []),
+                ...(candidateForwards.length ? [{ value: "forward" as const, label: "已有转发" }] : []),
                 { value: "server" as const, label: "服务器端口" },
                 { value: "host" as const, label: "自定义地址" },
               ]}
@@ -297,6 +358,29 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
                   <optgroup key={group.serverId} label={group.serverName}>
                     {group.nodes.map((node) => (
                       <option key={node.id} value={node.id}>{formatNodeOption(node, displayPort(index.servers.get(node.server_id), node.listen_port) ?? node.listen_port)}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </Field>
+          ) : kind === "forward" ? (
+            <Field
+              label="转发"
+              hint={selectedForward
+                ? [
+                    "自动跟随该转发的入口地址与端口",
+                    natPortHint(index.servers.get(selectedForward.ingress_server_id), String(selectedForward.listen_port)),
+                  ].filter(Boolean).join(" · ")
+                : "选择下游转发以组成多跳中转"}
+            >
+              <select value={targetForward} onChange={(event) => setTargetForward(event.target.value)} required>
+                {!candidateForwards.some((item) => item.id === targetForward) && <option value="">选择已有转发</option>}
+                {forwardGroups.map((group) => (
+                  <optgroup key={group.serverId} label={group.serverName}>
+                    {group.forwards.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {formatForwardOption(item, displayPort(index.servers.get(item.ingress_server_id), item.listen_port) ?? item.listen_port)}
+                      </option>
                     ))}
                   </optgroup>
                 ))}

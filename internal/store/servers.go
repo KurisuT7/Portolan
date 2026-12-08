@@ -288,6 +288,16 @@ func requireMappedListeners(ctx context.Context, tx *sql.Tx, server model.Server
 // target port that NAT port mappings no longer cover is an error; otherwise
 // the forward keeps its current target.
 func (s *Store) rerouteForwardsTx(ctx context.Context, tx *sql.Tx, changedServerID string, strict bool) ([]string, error) {
+	return s.rerouteForwardsWhereTx(ctx, tx, changedServerID, "", strict)
+}
+
+// rerouteTargetForwardsTx updates forwards that explicitly reference
+// changedForwardID when its listen port or ingress server changes.
+func (s *Store) rerouteTargetForwardsTx(ctx context.Context, tx *sql.Tx, changedForwardID string) ([]string, error) {
+	return s.rerouteForwardsWhereTx(ctx, tx, "", changedForwardID, true)
+}
+
+func (s *Store) rerouteForwardsWhereTx(ctx context.Context, tx *sql.Tx, changedServerID, changedForwardID string, strict bool) ([]string, error) {
 	servers, err := s.listServersFrom(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -323,17 +333,16 @@ func (s *Store) rerouteForwardsTx(ctx context.Context, tx *sql.Tx, changedServer
 		return nil, err
 	}
 
-	type update struct {
+	type storedForward struct {
 		id      string
-		ingress string
-		data    []byte
+		forward model.Forward
 	}
 	forwardRows, err := tx.QueryContext(ctx, `SELECT id,spec_json FROM forwards`)
 	if err != nil {
 		return nil, err
 	}
-	updates := []update{}
-	var unmapped []string
+	allForwards := []storedForward{}
+	forwardsByID := make(map[string]model.Forward)
 	for forwardRows.Next() {
 		var id string
 		var data []byte
@@ -346,14 +355,41 @@ func (s *Store) rerouteForwardsTx(ctx context.Context, tx *sql.Tx, changedServer
 			forwardRows.Close()
 			return nil, err
 		}
+		allForwards = append(allForwards, storedForward{id: id, forward: forward})
+		forwardsByID[forward.ID] = forward
+	}
+	if err := forwardRows.Err(); err != nil {
+		forwardRows.Close()
+		return nil, err
+	}
+	if err := forwardRows.Close(); err != nil {
+		return nil, err
+	}
+
+	type update struct {
+		id      string
+		ingress string
+		data    []byte
+	}
+	updates := []update{}
+	var unmapped []string
+	for _, entry := range allForwards {
+		forward := entry.forward
+		if changedForwardID != "" && forward.TargetForwardID != changedForwardID {
+			continue
+		}
 		targetServerID, servicePort := forward.TargetServerID, forward.ServicePort()
-		if node, exists := nodeHosts[forward.TargetNodeID]; exists {
+		if forward.TargetForwardID != "" {
+			if downstream, exists := forwardsByID[forward.TargetForwardID]; exists {
+				targetServerID, servicePort = downstream.IngressServerID, downstream.ListenPort
+			}
+		} else if node, exists := nodeHosts[forward.TargetNodeID]; exists {
 			targetServerID, servicePort = node.server, node.port
 		}
 		if targetServerID == "" {
 			continue
 		}
-		if changedServerID != "" && forward.IngressServerID != changedServerID && targetServerID != changedServerID {
+		if changedServerID != "" && forward.IngressServerID != changedServerID && targetServerID != changedServerID && forward.TargetServerID != changedServerID {
 			continue
 		}
 		ingress, ingressExists := serversByID[forward.IngressServerID]
@@ -363,6 +399,9 @@ func (s *Store) rerouteForwardsTx(ctx context.Context, tx *sql.Tx, changedServer
 		}
 		targetAddress := model.SelectServerTargetAddress(ingress, target)
 		if targetAddress == "" {
+			if changedForwardID != "" && strict {
+				return nil, fmt.Errorf("%w: 目标服务器尚未识别到可用地址", ErrConflict)
+			}
 			continue
 		}
 		targetPort, mapped := target.PublicPort(targetAddress, servicePort)
@@ -372,24 +411,16 @@ func (s *Store) rerouteForwardsTx(ctx context.Context, tx *sql.Tx, changedServer
 			}
 			continue
 		}
-		if forward.TargetHost == targetAddress && forward.TargetPort == targetPort && forward.TargetServerID == targetServerID {
+		if forward.TargetHost == targetAddress && forward.TargetPort == targetPort && forward.TargetServerID == targetServerID && forward.TargetServerPort == servicePort {
 			continue
 		}
 		forward.TargetHost, forward.TargetPort = targetAddress, targetPort
 		forward.TargetServerID, forward.TargetServerPort = targetServerID, servicePort
 		updated, err := json.Marshal(forward)
 		if err != nil {
-			forwardRows.Close()
 			return nil, err
 		}
-		updates = append(updates, update{id: id, ingress: forward.IngressServerID, data: updated})
-	}
-	if err := forwardRows.Err(); err != nil {
-		forwardRows.Close()
-		return nil, err
-	}
-	if err := forwardRows.Close(); err != nil {
-		return nil, err
+		updates = append(updates, update{id: entry.id, ingress: forward.IngressServerID, data: updated})
 	}
 	if len(unmapped) > 0 {
 		return nil, fmt.Errorf("%w: 这些转发的目标端口不在端口映射内：%s。先修改这些转发，再保存", ErrConflict, strings.Join(unmapped, "、"))
@@ -450,8 +481,8 @@ func (s *Store) DeleteServer(ctx context.Context, serverID string) error {
 	}
 	defer tx.Rollback()
 	dependents, err := forwardNames(ctx, tx, `SELECT name FROM forwards WHERE ingress_server_id<>? AND
-		(json_extract(spec_json,'$.target_server_id')=? OR json_extract(spec_json,'$.target_node_id') IN (SELECT id FROM nodes WHERE server_id=?))
-		ORDER BY name`, serverID, serverID, serverID)
+		(json_extract(spec_json,'$.target_server_id')=? OR json_extract(spec_json,'$.target_node_id') IN (SELECT id FROM nodes WHERE server_id=?) OR json_extract(spec_json,'$.target_forward_id') IN (SELECT id FROM forwards WHERE ingress_server_id=?))
+		ORDER BY name`, serverID, serverID, serverID, serverID)
 	if err != nil {
 		return err
 	}

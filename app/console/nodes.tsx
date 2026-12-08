@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, ChevronDown, Link2, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Download, Link2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { ApiError, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type ClientExport, type SavedNode } from "../lib/api";
 import { displayPort, publicPort, serverHost } from "../lib/endpoints";
 import { regionParts } from "../lib/fleet";
@@ -28,6 +28,7 @@ import { routeHref } from "../lib/routing";
 import { configurationState, serverState, singBoxUnit, unitState } from "../lib/status";
 import { cycleWord, formatBytes, portsCounted, totalBytes, trafficOf } from "../lib/traffic";
 import { api, errorText, useFleet } from "./data";
+import { BatchExportDialog } from "./export";
 import { navigate } from "./hooks";
 import { CodeBlock, ConfirmDelete, CopyButton, copyText, Dialog, Empty, ErrorText, Field, MenuButton, PageHeader, ProtocolTag, SearchInput, Segmented, Spinner, Status, toast, useCopied } from "./ui";
 
@@ -52,6 +53,7 @@ export function NodesPage({ server }: { server?: string }) {
   const [query, setQuery] = useState("");
   const [protocol, setProtocol] = useState<Protocol | "all">("all");
   const [creating, setCreating] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const needle = query.trim().toLowerCase();
   const rows = data.nodes.filter((node) =>
     (!server || node.server_id === server)
@@ -64,9 +66,14 @@ export function NodesPage({ server }: { server?: string }) {
         title="节点"
         meta={errors.nodes ? "节点数据未更新" : `${data.nodes.length} 个 · ${data.nodes.filter((node) => !node.managed).length} 个由 Agent 发现`}
         actions={
-          <button className="btn btn-primary" disabled={!data.servers.length || !!errors.nodes || !!errors.servers} onClick={() => setCreating(true)}>
-            <Plus size={16} />添加节点
-          </button>
+          <>
+            <button className="btn" disabled={!!errors.nodes || !rows.length} onClick={() => setExporting(true)}>
+              <Download size={16} />批量导出
+            </button>
+            <button className="btn btn-primary" disabled={!data.servers.length || !!errors.nodes || !!errors.servers} onClick={() => setCreating(true)}>
+              <Plus size={16} />添加节点
+            </button>
+          </>
         }
       />
       <div className="toolbar">
@@ -86,6 +93,13 @@ export function NodesPage({ server }: { server?: string }) {
         <Empty>{errors.nodes ? "暂时无法读取节点。" : filtered ? "没有匹配的节点" : "还没有节点。添加节点，或等待 Agent 发现服务器上已有的服务。"}</Empty>
       )}
       {creating && <NodeForm serverId={server} onClose={() => setCreating(false)} />}
+      {exporting && (
+        <BatchExportDialog
+          title={`批量导出节点（${rows.length}）`}
+          targets={rows.map((node) => ({ kind: "node", id: node.id }))}
+          onClose={() => setExporting(false)}
+        />
+      )}
     </>
   );
 }

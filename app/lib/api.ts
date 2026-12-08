@@ -92,6 +92,7 @@ export type ApiForward = {
   target_port: number;
   target_server_id?: string;
   target_node_id?: string;
+  target_forward_id?: string;
   // The host port on the target server; target_port is what the ingress dials.
   target_server_port?: number;
   engine: "sing-box" | "realm";
@@ -102,6 +103,7 @@ export type ApiForward = {
 
 export type ForwardInput = Pick<ApiForward, "name" | "ingress_server_id" | "listen_port" | "networks" | "engine" | "enabled"> & {
   target_node_id?: string;
+  target_forward_id?: string;
   target_server_id?: string;
   target_host?: string;
   target_port?: number;
@@ -197,6 +199,20 @@ export type ApiJob = {
 };
 
 export type ClientExport = { uri?: string; surge_line?: string; name?: string };
+
+export type BatchExportTarget = { kind: "node" | "forward"; id: string };
+
+export type BatchExportItem = {
+  kind: "node" | "forward";
+  id: string;
+  name: string;
+  protocol?: ApiNode["protocol"];
+  endpoint?: string;
+  client?: ClientExport;
+  warning?: string;
+};
+
+export type BatchExportResponse = { items: BatchExportItem[] };
 
 export type CoreName = "sing-box" | "realm";
 
@@ -496,6 +512,14 @@ export class PortolanApi {
   async exportNode(id: string, endpoint?: { address: string; port: number; name: string }) {
     const query = endpoint ? `?${new URLSearchParams({ address: endpoint.address, port: String(endpoint.port), name: endpoint.name })}` : "";
     return this.request<ClientExport>(`/api/v1/nodes/${encodeURIComponent(id)}/export${query}`);
+  }
+
+  async batchExport(targets: BatchExportTarget[], signal?: AbortSignal) {
+    return this.request<BatchExportResponse>("/api/v1/exports/batch", {
+      method: "POST",
+      body: JSON.stringify({ targets }),
+      signal,
+    });
   }
 
   async updateServer(id: string, payload: Record<string, unknown>) {

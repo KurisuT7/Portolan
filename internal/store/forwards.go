@@ -8,10 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/KurisuT7/Portolan/internal/model"
 )
+
+const maxForwardChainDepth = 16
 
 func (s *Store) CreateForward(ctx context.Context, forward model.Forward) (model.Forward, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -80,14 +84,22 @@ func (s *Store) UpdateForward(ctx context.Context, id string, forward model.Forw
 		forward.IngressServerID, forward.Name, forward.ListenPort, string(forward.Engine), after, id); err != nil {
 		return model.Forward{}, err
 	}
-	servers := []string{previous.IngressServerID}
-	if forward.IngressServerID != previous.IngressServerID {
-		servers = append(servers, forward.IngressServerID)
+	var rerouted []string
+	if forward.ListenPort != previous.ListenPort || forward.IngressServerID != previous.IngressServerID {
+		rerouted, err = s.rerouteTargetForwardsTx(ctx, tx, id)
+		if err != nil {
+			return model.Forward{}, err
+		}
 	}
-	for _, serverID := range servers {
+	servers := append([]string(nil), rerouted...)
+	for _, serverID := range []string{previous.IngressServerID, forward.IngressServerID} {
+		if slices.Contains(servers, serverID) {
+			continue
+		}
 		if err := s.enqueueSyncTx(ctx, tx, serverID); err != nil {
 			return model.Forward{}, err
 		}
+		servers = append(servers, serverID)
 	}
 	return forward, s.commitAndNotify(tx, servers)
 }
@@ -120,8 +132,24 @@ func (s *Store) prepareForward(ctx context.Context, tx *sql.Tx, forward *model.F
 	if err != nil {
 		return err
 	}
+	if forward.TargetNodeID != "" && forward.TargetForwardID != "" {
+		return fmt.Errorf("%w: 转发目标不能同时指定节点和转发", ErrInvalidInput)
+	}
 	servicePort := forward.ServicePort()
-	if forward.TargetNodeID != "" {
+	if forward.TargetForwardID != "" {
+		if forward.TargetForwardID == forward.ID || (excludingID != "" && forward.TargetForwardID == excludingID) {
+			return fmt.Errorf("%w: 转发不能指向自身", ErrConflict)
+		}
+		targetForward, err := s.getForwardFrom(ctx, tx, forward.TargetForwardID)
+		if err != nil {
+			return err
+		}
+		if err := s.checkForwardChainTx(ctx, tx, forward.ID, excludingID, targetForward); err != nil {
+			return err
+		}
+		forward.TargetServerID = targetForward.IngressServerID
+		servicePort = targetForward.ListenPort
+	} else if forward.TargetNodeID != "" {
 		if err := tx.QueryRowContext(ctx, `SELECT server_id,listen_port FROM nodes WHERE id=?`, forward.TargetNodeID).
 			Scan(&forward.TargetServerID, &servicePort); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -170,6 +198,58 @@ func (s *Store) prepareForward(ctx context.Context, tx *sql.Tx, forward *model.F
 		return fmt.Errorf("%w: 入口端口 %d 已被节点或转发占用", ErrConflict, forward.ListenPort)
 	}
 	return nil
+}
+
+// checkForwardChainTx walks downstream from next to reject circular references
+// (including legacy server+port hops) and chains deeper than maxForwardChainDepth.
+func (s *Store) checkForwardChainTx(ctx context.Context, tx *sql.Tx, selfID, excludingID string, next model.Forward) error {
+	rows, err := tx.QueryContext(ctx, `SELECT spec_json FROM forwards`)
+	if err != nil {
+		return err
+	}
+	all, err := readForwards(rows)
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]model.Forward, len(all))
+	for _, item := range all {
+		byID[item.ID] = item
+	}
+	visited := make(map[string]bool)
+	if selfID != "" {
+		visited[selfID] = true
+	}
+	if excludingID != "" {
+		visited[excludingID] = true
+	}
+	current := next
+	for depth := 1; ; depth++ {
+		if visited[current.ID] {
+			return fmt.Errorf("%w: 转发链存在环路，无法保存", ErrConflict)
+		}
+		if depth >= maxForwardChainDepth {
+			return fmt.Errorf("%w: 转发链不能超过 %d 跳", ErrInvalidInput, maxForwardChainDepth)
+		}
+		visited[current.ID] = true
+		var downstream model.Forward
+		var ok bool
+		if current.TargetForwardID != "" {
+			downstream, ok = byID[current.TargetForwardID]
+		} else if current.TargetNodeID == "" && current.TargetServerID != "" {
+			port := current.ServicePort()
+			for _, candidate := range all {
+				if candidate.ID != current.ID && candidate.IngressServerID == current.TargetServerID && candidate.ListenPort == port {
+					downstream, ok = candidate, true
+					break
+				}
+			}
+		}
+		if !ok {
+			return nil
+		}
+		current = downstream
+	}
 }
 
 // availablePortFrom only considers the control-plane inventory. Real service
@@ -276,6 +356,13 @@ func (s *Store) DeleteForward(ctx context.Context, forwardID string) error {
 			return ErrNotFound
 		}
 		return err
+	}
+	dependents, err := forwardNames(ctx, tx, `SELECT name FROM forwards WHERE id<>? AND json_extract(spec_json,'$.target_forward_id')=? ORDER BY name`, forwardID, forwardID)
+	if err != nil {
+		return err
+	}
+	if len(dependents) > 0 {
+		return fmt.Errorf("%w: 仍有 %d 条转发指向这条转发（%s），请先修改或删除这些转发", ErrConflict, len(dependents), strings.Join(dependents, "、"))
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM forwards WHERE id=?`, forwardID); err != nil {
 		return err

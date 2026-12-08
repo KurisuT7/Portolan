@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,7 +13,11 @@ import (
 	"github.com/KurisuT7/Portolan/internal/store"
 )
 
-const maxBatchCreateNodes = 32
+const (
+	maxBatchCreateNodes  = 32
+	maxBatchExportItems  = 100
+	maxForwardChainDepth = 16
+)
 
 func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 	nodes, err := s.store.ListNodes(r.Context())
@@ -349,6 +354,208 @@ func (s *Server) exportNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, client)
+}
+
+type batchExportTarget struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+type batchExportRequest struct {
+	Targets []batchExportTarget `json:"targets"`
+}
+
+type batchExportItem struct {
+	Kind     string                  `json:"kind"`
+	ID       string                  `json:"id"`
+	Name     string                  `json:"name"`
+	Protocol model.Protocol          `json:"protocol,omitempty"`
+	Endpoint string                  `json:"endpoint,omitempty"`
+	Client   *configgen.ClientExport `json:"client,omitempty"`
+	Warning  string                  `json:"warning,omitempty"`
+}
+
+func (s *Server) batchExport(w http.ResponseWriter, r *http.Request) {
+	var request batchExportRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(request.Targets) == 0 {
+		writeError(w, http.StatusBadRequest, "至少选择一个导出目标")
+		return
+	}
+	if len(request.Targets) > maxBatchExportItems {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("一次最多导出 %d 个目标", maxBatchExportItems))
+		return
+	}
+	for _, target := range request.Targets {
+		if (target.Kind != "node" && target.Kind != "forward") || strings.TrimSpace(target.ID) == "" {
+			writeError(w, http.StatusBadRequest, "导出目标格式无效")
+			return
+		}
+	}
+
+	ctx := r.Context()
+	servers, err := s.store.ListServers(ctx)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	serversByID := make(map[string]model.Server, len(servers))
+	for _, server := range servers {
+		serversByID[server.ID] = server
+	}
+	forwards, err := s.store.ListForwards(ctx)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	forwardsByID := make(map[string]model.Forward, len(forwards))
+	for _, forward := range forwards {
+		forwardsByID[forward.ID] = forward
+	}
+
+	items := make([]batchExportItem, 0, len(request.Targets))
+	for _, target := range request.Targets {
+		switch target.Kind {
+		case "node":
+			items = append(items, s.exportNodeBatchItem(r, target.ID, serversByID))
+		case "forward":
+			items = append(items, s.exportForwardBatchItem(r, target.ID, serversByID, forwardsByID, forwards))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) exportNodeBatchItem(r *http.Request, nodeID string, serversByID map[string]model.Server) batchExportItem {
+	item := batchExportItem{Kind: "node", ID: nodeID}
+	node, err := s.store.GetNode(r.Context(), nodeID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			item.Warning = "节点不存在"
+			return item
+		}
+		item.Warning = "读取节点失败"
+		return item
+	}
+	item.Name = node.Name
+	item.Protocol = node.Protocol
+	server, ok := serversByID[node.ServerID]
+	if !ok {
+		item.Warning = "节点所属服务器不存在"
+		return item
+	}
+	address := strings.TrimSpace(server.Address)
+	if address == "" {
+		item.Warning = fmt.Sprintf("%s 的地址仍在等待 Agent 自动识别", server.Name)
+		return item
+	}
+	port, mapped := server.PublicPort(address, node.ListenPort)
+	if !mapped {
+		item.Warning = fmt.Sprintf("端口 %d 不在 %s 的 NAT 端口映射内，无法经公网 IPv4 连接", node.ListenPort, server.Name)
+		return item
+	}
+	client, err := configgen.ExportClient(node, configgen.PublishedEndpoint{Address: address, Port: port, Name: node.Name})
+	if err != nil {
+		item.Warning = err.Error()
+		return item
+	}
+	item.Endpoint = net.JoinHostPort(address, strconv.Itoa(int(port)))
+	item.Client = &client
+	return item
+}
+
+func (s *Server) exportForwardBatchItem(r *http.Request, forwardID string, serversByID map[string]model.Server, forwardsByID map[string]model.Forward, allForwards []model.Forward) batchExportItem {
+	item := batchExportItem{Kind: "forward", ID: forwardID}
+	entry, ok := forwardsByID[forwardID]
+	if !ok {
+		item.Warning = "转发不存在"
+		return item
+	}
+	item.Name = entry.Name
+	if !entry.Enabled {
+		item.Warning = "转发已停用"
+		return item
+	}
+	terminalNodeID, chainErr := resolveForwardTerminalNode(entry, forwardsByID, allForwards)
+	if chainErr != "" {
+		item.Warning = chainErr
+		return item
+	}
+	if terminalNodeID == "" {
+		item.Warning = "未指向协议节点，无法生成客户端链接"
+		return item
+	}
+	node, err := s.store.GetNode(r.Context(), terminalNodeID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			item.Warning = "目标节点不存在"
+			return item
+		}
+		item.Warning = "读取目标节点失败"
+		return item
+	}
+	item.Protocol = node.Protocol
+	ingress, ok := serversByID[entry.IngressServerID]
+	if !ok {
+		item.Warning = "入口服务器不存在"
+		return item
+	}
+	address := strings.TrimSpace(ingress.Address)
+	if address == "" {
+		item.Warning = fmt.Sprintf("入口服务器 %s 的地址仍在等待 Agent 自动识别", ingress.Name)
+		return item
+	}
+	port, mapped := ingress.PublicPort(address, entry.ListenPort)
+	if !mapped {
+		item.Warning = fmt.Sprintf("入口端口 %d 不在 %s 的 NAT 端口映射内，无法经公网 IPv4 连接", entry.ListenPort, ingress.Name)
+		return item
+	}
+	exportName := valueOr(strings.TrimSpace(entry.Name), node.Name)
+	client, err := configgen.ExportClient(node, configgen.PublishedEndpoint{Address: address, Port: port, Name: exportName})
+	if err != nil {
+		item.Warning = err.Error()
+		return item
+	}
+	item.Endpoint = net.JoinHostPort(address, strconv.Itoa(int(port)))
+	item.Client = &client
+	return item
+}
+
+func resolveForwardTerminalNode(entry model.Forward, byID map[string]model.Forward, all []model.Forward) (string, string) {
+	visited := map[string]bool{entry.ID: true}
+	current := entry
+	for depth := 0; depth < maxForwardChainDepth; depth++ {
+		if current.TargetNodeID != "" {
+			return current.TargetNodeID, ""
+		}
+		var next model.Forward
+		var found bool
+		if current.TargetForwardID != "" {
+			next, found = byID[current.TargetForwardID]
+		} else if current.TargetServerID != "" {
+			port := current.ServicePort()
+			for _, candidate := range all {
+				if candidate.ID != current.ID && candidate.IngressServerID == current.TargetServerID && candidate.ListenPort == port {
+					next, found = candidate, true
+					break
+				}
+			}
+		}
+		if !found {
+			return "", ""
+		}
+		if visited[next.ID] {
+			return "", "转发链存在环路，无法生成客户端链接"
+		}
+		visited[next.ID] = true
+		current = next
+	}
+	if current.TargetNodeID != "" {
+		return current.TargetNodeID, ""
+	}
+	return "", fmt.Sprintf("转发链超过最大 %d 跳限制", maxForwardChainDepth)
 }
 
 // nodeSettings are the parameters an administrator chooses for a node. The

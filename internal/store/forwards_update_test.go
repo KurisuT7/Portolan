@@ -213,3 +213,124 @@ func TestLatestProbeUsesMeasurementTimeNotArrivalOrder(t *testing.T) {
 		t.Fatalf("older sample replaced latest: %#v %v", probes, err)
 	}
 }
+
+func TestForwardTargetChainingNATRerouteCycleAndDeleteGuard(t *testing.T) {
+	s, a, _ := forwardTestStore(t)
+	ctx := context.Background()
+	natB, _, err := s.CreateServer(ctx, model.Server{
+		Name:        "NAT relay",
+		Address:     "198.51.100.20",
+		IPv4Address: "198.51.100.20",
+		NATPorts:    []model.PortMapping{{Public: 40000, Host: 20000, Count: 10}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitC, _, err := s.CreateServer(ctx, model.Server{Name: "Exit", Address: "203.0.113.30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := s.CreateNode(ctx, model.Node{
+		Name:       "Exit SS",
+		ServerID:   exitC.ID,
+		ListenPort: 24443,
+		Protocol:   model.ProtocolShadowsocks,
+		Enabled:    true,
+		SS:         &model.SSSpec{Method: "aes-256-gcm", Password: "test-password"},
+	}, "aes-256-gcm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hopB, err := s.CreateForward(ctx, model.Forward{
+		Name:            "Relay B",
+		IngressServerID: natB.ID,
+		ListenPort:      20001,
+		TargetNodeID:    node.ID,
+		Networks:        []string{"tcp", "udp"},
+		Engine:          model.ForwardRealm,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hopA, err := s.CreateForward(ctx, model.Forward{
+		Name:            "Entry A",
+		IngressServerID: a.ID,
+		ListenPort:      25001,
+		TargetForwardID: hopB.ID,
+		Networks:        []string{"tcp", "udp"},
+		Engine:          model.ForwardRealm,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hopA.TargetServerID != natB.ID || hopA.TargetHost != natB.Address || hopA.TargetServerPort != 20001 || hopA.TargetPort != 40001 {
+		t.Fatalf("NAT target_forward_id resolution failed: %#v", hopA)
+	}
+
+	// Self-target and A -> B -> A cycle must be rejected.
+	selfCycle := hopA
+	selfCycle.TargetForwardID = hopA.ID
+	if _, err := s.UpdateForward(ctx, hopA.ID, selfCycle); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected conflict on self-target, got: %v", err)
+	}
+	cycleB := hopB
+	cycleB.TargetNodeID = ""
+	cycleB.TargetForwardID = hopA.ID
+	if _, err := s.UpdateForward(ctx, hopB.ID, cycleB); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected conflict on cycle A -> B -> A, got: %v", err)
+	}
+
+	// Deleting hopB while hopA references it must fail and name hopA.
+	if err := s.DeleteForward(ctx, hopB.ID); !errors.Is(err, ErrConflict) || !bytes.Contains([]byte(err.Error()), []byte("Entry A")) {
+		t.Fatalf("expected conflict naming Entry A, got: %v", err)
+	}
+
+	// Drain pending sync on A, then update hopB's listen port and verify hopA reroutes & A gets synced.
+	if job, err := s.NextJob(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	} else if job != nil {
+		if err := s.CompleteJob(ctx, a.ID, job.ID, true, "{}"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wakeA, cancelA := s.WatchJobs(a.ID)
+	defer cancelA()
+	updatedB := hopB
+	updatedB.ListenPort = 20005
+	if _, err := s.UpdateForward(ctx, hopB.ID, updatedB); err != nil {
+		t.Fatal(err)
+	}
+	refreshedA, err := s.GetForward(ctx, hopA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshedA.TargetServerPort != 20005 || refreshedA.TargetPort != 40005 {
+		t.Fatalf("upstream forward did not reroute: %#v", refreshedA)
+	}
+	select {
+	case <-wakeA:
+	default:
+		t.Fatal("upstream ingress server A was not notified")
+	}
+	jobA, err := s.NextJob(ctx, a.ID)
+	if err != nil || jobA == nil {
+		t.Fatalf("missing sync job on upstream server A: %v", err)
+	}
+	var payload agentproto.SyncPayload
+	if err := json.Unmarshal(jobA.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Forwards) != 1 || payload.Forwards[0].TargetPort != 40005 {
+		t.Fatalf("sync payload did not carry updated target port: %#v", payload.Forwards)
+	}
+
+	// Deleting hopA then hopB succeeds.
+	if err := s.DeleteForward(ctx, hopA.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteForward(ctx, hopB.ID); err != nil {
+		t.Fatal(err)
+	}
+}

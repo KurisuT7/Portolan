@@ -1,12 +1,12 @@
 "use client";
 
 import { Fragment, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUpCircle, ArrowUpDown, Check, Cpu, KeyRound, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { ArrowRight, ArrowUpCircle, ArrowUpDown, Check, Cpu, Download, KeyRound, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { agentUpdateState, agentUpdateSummary } from "../lib/agent";
-import type { ApiServer, CreateServerResponse } from "../lib/api";
+import type { ApiServer, BatchExportTarget, CreateServerResponse } from "../lib/api";
 import { displayPort, serverHost } from "../lib/endpoints";
 import { describeMapping, mappedPortCount, mappingRows, parseMappingRows, type MappingRow } from "../lib/nat";
-import { regionParts, targetsServer } from "../lib/fleet";
+import { forwardTarget, regionParts, targetsServer } from "../lib/fleet";
 import { relativeTime, timeLabel } from "../lib/format";
 import { moveWithin } from "../lib/order";
 import { routeHref } from "../lib/routing";
@@ -15,6 +15,7 @@ import { configurationState, realmForwardId, serverState, singBoxUnit, unitState
 import { cycleWord, formatBytes, totalBytes, trafficOf } from "../lib/traffic";
 import { CoreDialog, CoreLine } from "./cores";
 import { api, errorText, useFleet } from "./data";
+import { BatchExportDialog } from "./export";
 import { navigate } from "./hooks";
 import { ForwardForm, RouteGrid } from "./forwards";
 import { NodeForm, NodeList } from "./nodes";
@@ -172,7 +173,7 @@ function ServerCard({ server }: { server: ApiServer }) {
 
 export function ServerPage({ id }: { id: string }) {
   const { data, errors, index, now } = useFleet();
-  const [dialog, setDialog] = useState<"edit" | "install" | "delete" | "node" | "forward" | null>(null);
+  const [dialog, setDialog] = useState<"edit" | "install" | "delete" | "node" | "forward" | "export" | null>(null);
   const server = index.servers.get(id);
   if (!server) {
     return (
@@ -187,6 +188,10 @@ export function ServerPage({ id }: { id: string }) {
   const nodes = index.nodesByServer.get(id) ?? [];
   const outgoing = index.forwardsByIngress.get(id) ?? [];
   const incoming = data.forwards.filter((forward) => forward.ingress_server_id !== id && targetsServer(forward, id, index));
+  const exportTargets: BatchExportTarget[] = [
+    ...nodes.map((node) => ({ kind: "node" as const, id: node.id })),
+    ...outgoing.filter((forward) => forward.enabled && !!forwardTarget(forward, index).node).map((forward) => ({ kind: "forward" as const, id: forward.id })),
+  ];
   const unavailable = !!(errors.servers || errors.nodes || errors.forwards);
   return (
     <>
@@ -197,6 +202,7 @@ export function ServerPage({ id }: { id: string }) {
         meta={region.place || undefined}
         actions={
           <>
+            <button className="btn" disabled={unavailable || !exportTargets.length} onClick={() => setDialog("export")}><Download size={15} />批量导出</button>
             <button className="btn" disabled={!!errors.servers} onClick={() => setDialog("edit")}><Pencil size={15} />编辑</button>
             {state.label !== "待安装" && <button className="btn" onClick={() => setDialog("install")}><KeyRound size={15} />重装 Agent</button>}
             <button className="btn btn-danger-quiet" disabled={!!errors.servers} onClick={() => setDialog("delete")}><Trash2 size={15} />删除</button>
@@ -232,6 +238,13 @@ export function ServerPage({ id }: { id: string }) {
       {dialog === "install" && <InstallDialog server={server} onClose={() => setDialog(null)} />}
       {dialog === "node" && <NodeForm serverId={server.id} onClose={() => setDialog(null)} />}
       {dialog === "forward" && <ForwardForm ingressId={server.id} onClose={() => setDialog(null)} />}
+      {dialog === "export" && (
+        <BatchExportDialog
+          title={`批量导出 · ${server.name}（${exportTargets.length}）`}
+          targets={exportTargets}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog === "delete" && (
         <ConfirmDelete
           title="删除服务器"

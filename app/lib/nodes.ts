@@ -243,14 +243,14 @@ export function clientFormats(client: ClientExport) {
 }
 
 // Groups multi-node exports by format so incompatible client lines are never combined.
-export function batchClientExports(clients: ReadonlyArray<ClientExport>) {
+export function batchClientExports(clients: ReadonlyArray<ClientExport>, minCount = 2) {
   const groups: { format: ClientFormat; label: string; value: string; count: number }[] = [];
   const uris = clients.map((client) => client.uri ?? "").filter(Boolean);
-  if (uris.length > 1) {
+  if (uris.length >= minCount) {
     groups.push({ format: "link", label: `复制全部链接（${uris.length}）`, value: uris.join("\n"), count: uris.length });
   }
   const surgeLines = clients.map((client) => client.surge_line ?? "").filter(Boolean);
-  if (surgeLines.length > 1) {
+  if (surgeLines.length >= minCount) {
     groups.push({ format: "surge", label: `复制全部 Surge 配置（${surgeLines.length}）`, value: surgeLines.join("\n"), count: surgeLines.length });
   }
   return groups;
