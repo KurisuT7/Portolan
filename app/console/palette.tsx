@@ -24,10 +24,11 @@ export function CommandPalette({ onClose, onAction }: { onClose: () => void; onA
 
   const items = useMemo(() => {
     const go = (route: Route) => () => navigate(route);
+    const noServers = data.servers.length === 0;
     const all: Item[] = [
       { key: "a:server", group: "操作", label: "添加服务器", run: () => onAction("server") },
-      { key: "a:node", group: "操作", label: "添加节点", run: () => onAction("node") },
-      { key: "a:forward", group: "操作", label: "添加转发", run: () => onAction("forward") },
+      { key: "a:node", group: "操作", label: "添加节点", hint: noServers ? "需先添加服务器" : undefined, run: () => onAction("node") },
+      { key: "a:forward", group: "操作", label: "添加转发", hint: noServers ? "需先添加服务器" : undefined, run: () => onAction("forward") },
       ...data.servers.map((server) => ({ key: `s:${server.id}`, group: "服务器", label: server.name, hint: serverHost(server) || server.region, run: go({ page: "server", id: server.id }) })),
       ...data.forwards.map((forward) => ({
         key: `f:${forward.id}`,

@@ -270,6 +270,14 @@ function Shell({ control }: { control: ConsoleControl }) {
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, []);
+  function handlePaletteAction(action: PaletteAction) {
+    if ((action === "node" || action === "forward") && data.servers.length === 0) {
+      toast(action === "node" ? "添加节点前需先添加服务器" : "添加转发前需先添加服务器", "warn");
+      setCreating("server");
+      return;
+    }
+    setCreating(action);
+  }
   return (
     <FleetProvider value={fleet}>
       <HistoryProvider forwards={data.forwards}>
@@ -284,11 +292,11 @@ function Shell({ control }: { control: ConsoleControl }) {
           />
           <main className="main">
             <ConnectionNotice control={control} />
-            {route.page === "overview" && <OverviewPage />}
+            {route.page === "overview" && <OverviewPage onAddServer={() => setCreating("server")} />}
             {route.page === "servers" && <ServersPage />}
             {route.page === "server" && <ServerPage key={route.id} id={route.id} />}
-            {route.page === "nodes" && <NodesPage server={route.server} />}
-            {route.page === "forwards" && <ForwardsPage server={route.server} />}
+            {route.page === "nodes" && <NodesPage server={route.server} onAddServer={() => setCreating("server")} />}
+            {route.page === "forwards" && <ForwardsPage server={route.server} onAddServer={() => setCreating("server")} />}
             {route.page === "forward" && <ForwardPage key={route.id} id={route.id} />}
           </main>
           <footer className="footer">
@@ -301,7 +309,7 @@ function Shell({ control }: { control: ConsoleControl }) {
           </footer>
           {security && <SecurityDialog control={control} onClose={() => setSecurity(false)} />}
           {updating && <PanelUpdateDialog control={panelUpdate} onClose={() => setUpdating(false)} />}
-          {palette && <CommandPalette onClose={() => setPalette(false)} onAction={setCreating} />}
+          {palette && <CommandPalette onClose={() => setPalette(false)} onAction={handlePaletteAction} />}
           {creating === "server" && <ServerForm onClose={() => setCreating(null)} />}
           {creating === "node" && data.servers.length > 0 && <NodeForm onClose={() => setCreating(null)} />}
           {creating === "forward" && data.servers.length > 0 && <ForwardForm onClose={() => setCreating(null)} />}

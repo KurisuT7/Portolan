@@ -426,13 +426,24 @@ function InstallPanel({ server }: { server: ApiServer }) {
 }
 
 function EnrollmentCommand({ enrollment }: { enrollment: CreateServerResponse }) {
-  const { data } = useFleet();
+  const { data, errors } = useFleet();
+  const [coresOpen, setCoresOpen] = useState(false);
   return (
-    <div className="stack">
-      {!coresReady(data.cores) && <p className="core-error">面板还没有选择 sing-box 和 Realm 版本，安装命令会失败。请先在「服务器 → 核心版本」中设置。</p>}
-      <CodeBlock value={enrollment.enrollment_hint} label="复制安装命令" />
-      <p className="hint">{Math.round(enrollment.expires_in_seconds / 60)} 分钟内有效，只能使用一次。</p>
-    </div>
+    <>
+      <div className="stack">
+        {!coresReady(data.cores) && (
+          <div className="inline-gate tone-warn" role="status">
+            <span>面板还没有选择 sing-box 和 Realm 版本，安装命令会失败。</span>
+            <button type="button" className="btn btn-sm" disabled={!!errors.cores} onClick={() => setCoresOpen(true)}>
+              设置核心版本
+            </button>
+          </div>
+        )}
+        <CodeBlock value={enrollment.enrollment_hint} label="复制安装命令" />
+        <p className="hint">{Math.round(enrollment.expires_in_seconds / 60)} 分钟内有效，只能使用一次。</p>
+      </div>
+      {coresOpen && <CoreDialog onClose={() => setCoresOpen(false)} />}
+    </>
   );
 }
 
@@ -507,14 +518,17 @@ function NatPortsField({ rows, onChange, ipv6 }: { rows: MappingRow[]; onChange:
 }
 
 export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: () => void }) {
-  const { refresh } = useFleet();
+  const { data, errors, refresh } = useFleet();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [enrollment, setEnrollment] = useState<CreateServerResponse | null>(null);
+  const [coresOpen, setCoresOpen] = useState(false);
   const [address, setAddress] = useState(server?.address ?? "");
   const [natRows, setNatRows] = useState<MappingRow[]>(() => mappingRows(server?.nat_ports));
+  const missingCores = !server && !coresReady(data.cores);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!server && !coresReady(data.cores)) return;
     const form = new FormData(event.currentTarget);
     const text = (key: string) => String(form.get(key) || "").trim();
     const nat = parseMappingRows(natRows);
@@ -555,41 +569,52 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
     );
   }
   return (
-    <Dialog title={server ? "编辑服务器" : "添加服务器"} onClose={onClose} busy={busy}>
-      <form onSubmit={submit}>
-        <fieldset className="dialog-body form" disabled={busy}>
-          <Field label="名称">
-            <input name="name" defaultValue={server?.name} required maxLength={96} autoFocus placeholder="例如 东京 IIJ" />
-          </Field>
-          {server && (
-            <>
-              <Field label="连接地址" hint="导出节点和转发入口时使用。留空则使用 Agent 上报的公网地址。">
-                <input name="address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="IPv4、IPv6 或域名" spellCheck={false} />
-              </Field>
-              <NatPortsField rows={natRows} onChange={setNatRows} ipv6={serverHost({ ...server, address }).includes(":")} />
-              <Field label="地区" hint="国家代码在前，例如 JP 东京">
-                <input name="region" defaultValue={server.region} />
-              </Field>
-              <Field label="流量重置日" hint="与服务商重置流量的日期一致，当天 0 点开始新的统计周期。没有这一天的月份在月末重置。">
-                <select name="traffic_reset_day" defaultValue={server.traffic_reset_day}>
-                  {Array.from({ length: 31 }, (_, index) => index + 1).map((day) => (
-                    <option key={day} value={day}>{day === 1 ? "每月 1 日（自然月）" : `每月 ${day} 日`}</option>
-                  ))}
-                </select>
-              </Field>
-            </>
-          )}
-          {!server && <p className="hint">创建后生成一次性安装命令，地址和地区由 Agent 自动识别。</p>}
-          <ErrorText>{error}</ErrorText>
-        </fieldset>
-        <div className="dialog-footer">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy && <Spinner size={15} />}
-            {server ? "保存" : "创建"}
-          </button>
-        </div>
-      </form>
-    </Dialog>
+    <>
+      <Dialog title={server ? "编辑服务器" : "添加服务器"} onClose={onClose} busy={busy}>
+        <form onSubmit={submit}>
+          <fieldset className="dialog-body form" disabled={busy}>
+            {missingCores && (
+              <div className="inline-gate tone-warn" role="status">
+                <span>尚未设置 sing-box 和 Realm 核心版本，需先设置后才能生成可用的安装命令。</span>
+                <button type="button" className="btn btn-sm btn-primary" disabled={!!errors.cores} onClick={() => setCoresOpen(true)}>
+                  先设置核心版本
+                </button>
+              </div>
+            )}
+            <Field label="名称">
+              <input name="name" defaultValue={server?.name} required maxLength={96} autoFocus placeholder="例如 东京 IIJ" />
+            </Field>
+            {server && (
+              <>
+                <Field label="连接地址" hint="导出节点和转发入口时使用。留空则使用 Agent 上报的公网地址。">
+                  <input name="address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="IPv4、IPv6 或域名" spellCheck={false} />
+                </Field>
+                <NatPortsField rows={natRows} onChange={setNatRows} ipv6={serverHost({ ...server, address }).includes(":")} />
+                <Field label="地区" hint="国家代码在前，例如 JP 东京">
+                  <input name="region" defaultValue={server.region} />
+                </Field>
+                <Field label="流量重置日" hint="与服务商重置流量的日期一致，当天 0 点开始新的统计周期。没有这一天的月份在月末重置。">
+                  <select name="traffic_reset_day" defaultValue={server.traffic_reset_day}>
+                    {Array.from({ length: 31 }, (_, index) => index + 1).map((day) => (
+                      <option key={day} value={day}>{day === 1 ? "每月 1 日（自然月）" : `每月 ${day} 日`}</option>
+                    ))}
+                  </select>
+                </Field>
+              </>
+            )}
+            {!server && <p className="hint">创建后生成一次性安装命令，地址和地区由 Agent 自动识别。</p>}
+            <ErrorText>{error}</ErrorText>
+          </fieldset>
+          <div className="dialog-footer">
+            <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
+            <button type="submit" className="btn btn-primary" disabled={busy || missingCores}>
+              {busy && <Spinner size={15} />}
+              {server ? "保存" : "创建"}
+            </button>
+          </div>
+        </form>
+      </Dialog>
+      {coresOpen && <CoreDialog onClose={() => setCoresOpen(false)} />}
+    </>
   );
 }

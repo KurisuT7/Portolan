@@ -32,7 +32,7 @@ export function probeBadge(tone: Tone, label: string) {
   return label;
 }
 
-export function ForwardsPage({ server }: { server?: string }) {
+export function ForwardsPage({ server, onAddServer }: { server?: string; onAddServer: () => void }) {
   const { data, errors, index, reorder } = useFleet();
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
@@ -45,6 +45,7 @@ export function ForwardsPage({ server }: { server?: string }) {
     return text.toLowerCase().includes(needle);
   });
   const disabled = data.forwards.filter((forward) => !forward.enabled).length;
+  const noServers = !data.servers.length && !errors.servers;
   function move(active: string, over: string) {
     const order = moveWithin(data.forwards.map((forward) => forward.id), rows.map((forward) => forward.id), active, over);
     reorder("forwards", order).catch((failure) => toast(errorText(failure), "bad"));
@@ -61,7 +62,12 @@ export function ForwardsPage({ server }: { server?: string }) {
             <button className="btn" disabled={!!errors.forwards || data.forwards.length < 2} onClick={() => setSorting(true)}>
               <ArrowUpDown size={16} />排序
             </button>
-            <button className="btn btn-primary" disabled={!data.servers.length || !!(errors.forwards || errors.servers || errors.nodes)} onClick={() => setCreating(true)}>
+            <button
+              className="btn btn-primary"
+              disabled={!data.servers.length || !!(errors.forwards || errors.servers || errors.nodes)}
+              title={noServers ? "需先添加服务器" : undefined}
+              onClick={() => setCreating(true)}
+            >
               <Plus size={16} />添加转发
             </button>
           </>
@@ -75,7 +81,16 @@ export function ForwardsPage({ server }: { server?: string }) {
         </select>
       </div>
       {rows.length ? <RouteGrid forwards={rows} sorting={sorting} onMove={move} /> : (
-        <Empty>{errors.forwards ? "暂时无法读取转发。" : needle || server ? "没有匹配的转发" : "转发把入口服务器的端口连到目标节点或任意地址。"}</Empty>
+        <Empty>
+          {errors.forwards ? "暂时无法读取转发。" : needle || server ? "没有匹配的转发" : noServers ? (
+            <div className="empty-guide">
+              <p>需先添加一台服务器作为转发入口，再创建端口转发规则。</p>
+              <button type="button" className="btn btn-primary" onClick={onAddServer}>
+                <Plus size={15} />添加服务器
+              </button>
+            </div>
+          ) : "转发把入口服务器的端口连到目标节点或任意地址。"}
+        </Empty>
       )}
       {creating && <ForwardForm ingressId={server} onClose={() => setCreating(false)} />}
     </>

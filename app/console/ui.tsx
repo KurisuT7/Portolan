@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Copy, LoaderCircle, Search, X } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, Copy, LoaderCircle, Search, X } from "lucide-react";
 import type { ApiForwardProbeHistoryPoint, ApiNode } from "../lib/api";
 import { protocolShort } from "../lib/nodes";
 import { hasLatency } from "../lib/quality";
@@ -370,7 +370,7 @@ export function Sparkline({ points, tone, height = 44 }: { points: ApiForwardPro
   );
 }
 
-type ToastItem = { id: number; text: string; tone: "good" | "bad" };
+type ToastItem = { id: number; text: string; tone: "good" | "warn" | "bad" };
 const noToasts: ToastItem[] = [];
 let toasts = noToasts;
 let toastSequence = 0;
@@ -384,7 +384,7 @@ function publishToasts(next: ToastItem[]) {
 export function toast(text: string, tone: ToastItem["tone"] = "good") {
   const item = { id: ++toastSequence, text, tone };
   publishToasts([...toasts.slice(-2), item]);
-  setTimeout(() => publishToasts(toasts.filter((entry) => entry !== item)), tone === "bad" ? 6000 : 2600);
+  setTimeout(() => publishToasts(toasts.filter((entry) => entry !== item)), tone === "good" ? 2600 : 6000);
 }
 
 function subscribeToasts(listener: () => void) {
@@ -398,7 +398,7 @@ export function Toaster() {
     <div className="toasts" aria-live="polite">
       {items.map((item) => (
         <div key={item.id} className={`toast tone-${item.tone}`} role={item.tone === "bad" ? "alert" : "status"}>
-          {item.tone === "good" ? <Check size={15} aria-hidden="true" /> : <X size={15} aria-hidden="true" />}
+          {item.tone === "good" ? <Check size={15} aria-hidden="true" /> : item.tone === "warn" ? <CircleAlert size={15} aria-hidden="true" /> : <X size={15} aria-hidden="true" />}
           {item.text}
         </div>
       ))}

@@ -1,6 +1,6 @@
 import type { ApiCores, ApiForward, ApiForwardProbe, ApiJob, ApiNode, ApiServer, ApiTraffic } from "./api";
 import { agentUpdateState } from "./agent.ts";
-import { coreLabels, coreNames, serverCoreState } from "./cores.ts";
+import { coreLabels, coreNames, coresReady, coreTarget, serverCoreState } from "./cores.ts";
 import { formatEndpoint } from "./endpoints.ts";
 import { relativeTime } from "./format.ts";
 import { protocolLabels } from "./nodes.ts";
@@ -79,6 +79,10 @@ const sentence = (text: string) => text.replace(/。$/, "");
 // agentVersion is the Agent release the panel serves.
 export function attentionItems(fleet: Fleet, index: FleetIndex, unavailable: Partial<Record<keyof Fleet, unknown>>, now: number, agentVersion = "") {
   const items: Attention[] = [];
+  if (!unavailable.cores && !coresReady(fleet.cores)) {
+    const missing = coreNames.filter((core) => !coreTarget(fleet.cores, core)).map((core) => coreLabels[core]);
+    items.push({ key: "cores:targets", tone: "warn", title: "核心版本", detail: `尚未设置 ${missing.join(" 和 ")} 目标版本`, route: { page: "servers" } });
+  }
   if (!unavailable.servers) {
     for (const server of fleet.servers) {
       const state = serverState(server, now);

@@ -12,6 +12,13 @@ const now = Date.parse("2026-10-05T12:00:00Z");
 const fresh = "2026-10-05T11:59:30Z";
 const noTraffic = { since: "", items: [] };
 const noCores = { targets: [], jobs: [] };
+const readyCores = {
+  targets: [
+    { core: "sing-box", version: "1.14.2", updated_at: fresh },
+    { core: "realm", version: "2.9.6", updated_at: fresh },
+  ],
+  jobs: [],
+};
 
 test("routes round-trip and accept legacy hashes", () => {
   for (const route of [
@@ -76,7 +83,7 @@ test("fleet index resolves targets and surfaces only actionable problems", () =>
     { id: "j2", server_id: "a", type: "sync", state: "failed", result: JSON.stringify({ message: "核心配置校验失败，未切换到新配置。" }), created_at: fresh },
     { id: "j1", server_id: "a", type: "sync", state: "succeeded", created_at: "2026-10-05T10:00:00Z" },
   ];
-  const fleet = { servers, nodes, forwards, probes, config, cores: noCores, traffic: noTraffic };
+  const fleet = { servers, nodes, forwards, probes, config, cores: readyCores, traffic: noTraffic };
   const index = buildIndex(fleet);
   assert.equal(index.config.get("a").id, "j2");
   assert.deepEqual(index.forwardsByIngress.get("a").map((item) => item.id), ["f1", "f2"]);
@@ -136,7 +143,7 @@ test("service state is claimed only from a fresh Agent report", () => {
   assert.equal(realmForwardId("portolan-realm@f2.service"), "f2");
 
   const forwards = [{ id: "f2", ingress_server_id: "a", name: "到地址", listen_port: 1001, networks: ["tcp"], target_host: "2001:db8::1", target_port: 80, engine: "realm", enabled: true }];
-  const fleet = { servers: [server], nodes: [], forwards, probes: [], config: [], cores: noCores, traffic: noTraffic };
+  const fleet = { servers: [server], nodes: [], forwards, probes: [], config: [], cores: readyCores, traffic: noTraffic };
   const items = attentionItems(fleet, buildIndex(fleet), {}, now);
   assert.deepEqual(items.map((item) => [item.key, item.detail]), [["unit:a:portolan-realm@f2.service", "转发「到地址」未运行 · 反复重启"]]);
   assert.deepEqual(stoppedUnits({ ...server, last_seen_at: "2026-10-05T11:00:00Z" }, now), []);
@@ -186,7 +193,10 @@ test("failed core and Agent updates need attention until they are retried", () =
   const server = (id) => ({ id, name: id, address: "203.0.113.1", agent_status: "online", last_seen_at: fresh, egress_ipv4: true, egress_ipv6: false, runtime });
   const failed = (server_id, type, message) => ({ id: `${server_id}-${type}`, server_id, type, state: "failed", result: JSON.stringify({ message }), created_at: fresh });
   const cores = {
-    targets: [{ core: "sing-box", version: "1.14.3", updated_at: "2026-10-05T11:00:00Z" }],
+    targets: [
+      { core: "sing-box", version: "1.14.3", updated_at: "2026-10-05T11:00:00Z" },
+      { core: "realm", version: "2.9.6", updated_at: "2026-10-05T11:00:00Z" },
+    ],
     jobs: [
       failed("a", "update-sing-box", "新核心没有正常运行，已换回原版本。"),
       failed("b", "update-sing-box", "新核心没有正常运行，换回原版本时也出错，请立即检查服务器。"),
@@ -202,6 +212,23 @@ test("failed core and Agent updates need attention until they are retried", () =
     ["core:b:sing-box", "bad", "sing-box 更新到 1.14.3 失败 · 新核心没有正常运行，换回原版本时也出错，请立即检查服务器"],
   ]);
   assert.deepEqual(attentionItems(fleet, buildIndex(fleet), { cores: "x" }, now, "v0.3.1"), []);
+});
+
+test("missing core targets surface as a warn attention item when cores data is available", () => {
+  const empty = { servers: [], nodes: [], forwards: [], probes: [], config: [], cores: noCores, traffic: noTraffic };
+  const bothMissing = attentionItems(empty, buildIndex(empty), {}, now);
+  assert.deepEqual(bothMissing, [
+    { key: "cores:targets", tone: "warn", title: "核心版本", detail: "尚未设置 sing-box 和 Realm 目标版本", route: { page: "servers" } },
+  ]);
+
+  const realmMissing = { ...empty, cores: { targets: [{ core: "sing-box", version: "1.14.2", updated_at: fresh }], jobs: [] } };
+  assert.deepEqual(attentionItems(realmMissing, buildIndex(realmMissing), {}, now), [
+    { key: "cores:targets", tone: "warn", title: "核心版本", detail: "尚未设置 Realm 目标版本", route: { page: "servers" } },
+  ]);
+
+  assert.deepEqual(attentionItems(empty, buildIndex(empty), { cores: "failed" }, now), []);
+  const ready = { ...empty, cores: readyCores };
+  assert.deepEqual(attentionItems(ready, buildIndex(ready), {}, now), []);
 });
 
 test("releases compare numerically and development builds never count as older", () => {

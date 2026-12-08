@@ -47,7 +47,7 @@ const shadowsocksMethods = [
 ];
 const exportValue = (client: ClientExport) => client.uri || client.surge_line || "";
 
-export function NodesPage({ server }: { server?: string }) {
+export function NodesPage({ server, onAddServer }: { server?: string; onAddServer: () => void }) {
   const { data, errors, index } = useFleet();
   const [query, setQuery] = useState("");
   const [protocol, setProtocol] = useState<Protocol | "all">("all");
@@ -58,13 +58,19 @@ export function NodesPage({ server }: { server?: string }) {
     && (protocol === "all" || node.protocol === protocol)
     && `${node.name} ${node.listen_port} ${displayPort(index.servers.get(node.server_id), node.listen_port) ?? ""} ${node.profile}`.toLowerCase().includes(needle));
   const filtered = !!(needle || server || protocol !== "all");
+  const noServers = !data.servers.length && !errors.servers;
   return (
     <>
       <PageHeader
         title="节点"
         meta={errors.nodes ? "节点数据未更新" : `${data.nodes.length} 个 · ${data.nodes.filter((node) => !node.managed).length} 个由 Agent 发现`}
         actions={
-          <button className="btn btn-primary" disabled={!data.servers.length || !!errors.nodes || !!errors.servers} onClick={() => setCreating(true)}>
+          <button
+            className="btn btn-primary"
+            disabled={!data.servers.length || !!errors.nodes || !!errors.servers}
+            title={noServers ? "需先添加服务器" : undefined}
+            onClick={() => setCreating(true)}
+          >
             <Plus size={16} />添加节点
           </button>
         }
@@ -83,7 +89,16 @@ export function NodesPage({ server }: { server?: string }) {
         />
       </div>
       {rows.length ? <NodeList nodes={rows} grouped /> : (
-        <Empty>{errors.nodes ? "暂时无法读取节点。" : filtered ? "没有匹配的节点" : "还没有节点。添加节点，或等待 Agent 发现服务器上已有的服务。"}</Empty>
+        <Empty>
+          {errors.nodes ? "暂时无法读取节点。" : filtered ? "没有匹配的节点" : noServers ? (
+            <div className="empty-guide">
+              <p>需先添加一台服务器，再在服务器上创建节点或由 Agent 自动发现已有服务。</p>
+              <button type="button" className="btn btn-primary" onClick={onAddServer}>
+                <Plus size={15} />添加服务器
+              </button>
+            </div>
+          ) : "还没有节点。添加节点，或等待 Agent 发现服务器上已有的服务。"}
+        </Empty>
       )}
       {creating && <NodeForm serverId={server} onClose={() => setCreating(false)} />}
     </>
