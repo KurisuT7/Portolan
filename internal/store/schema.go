@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS traffic_counters (
   observed_at TEXT NOT NULL,
   PRIMARY KEY (server_id, counter)
 );
+CREATE INDEX IF NOT EXISTS idx_traffic_counters_observed_at ON traffic_counters(observed_at);
 CREATE TABLE IF NOT EXISTS traffic_refs (
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -159,6 +160,13 @@ CREATE TABLE IF NOT EXISTS traffic_reports (
 		if err := s.ensureColumn(ctx, column.table, column.name, column.definition); err != nil {
 			return err
 		}
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE traffic_refs
+		SET server_id = (SELECT ingress_server_id FROM forwards WHERE forwards.id = traffic_refs.ref_id)
+		WHERE kind = ?
+		  AND EXISTS (SELECT 1 FROM forwards WHERE forwards.id = traffic_refs.ref_id AND forwards.ingress_server_id <> traffic_refs.server_id)`,
+		TrafficForward); err != nil {
+		return err
 	}
 	return s.repairLegacyDiscoveredProfiles(ctx)
 }

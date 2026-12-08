@@ -82,6 +82,10 @@ func (s *Store) UpdateForward(ctx context.Context, id string, forward model.Forw
 	}
 	servers := []string{previous.IngressServerID}
 	if forward.IngressServerID != previous.IngressServerID {
+		if _, err := tx.ExecContext(ctx, `UPDATE traffic_refs SET server_id=? WHERE kind=? AND ref_id=?`,
+			forward.IngressServerID, TrafficForward, id); err != nil {
+			return model.Forward{}, err
+		}
 		servers = append(servers, forward.IngressServerID)
 	}
 	for _, serverID := range servers {

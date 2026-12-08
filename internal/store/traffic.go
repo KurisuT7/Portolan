@@ -40,6 +40,9 @@ const (
 	// and are current for trafficRateWindow.
 	trafficRateGap    = 10 * time.Minute
 	trafficRateWindow = 2 * time.Minute
+	// Each server_cycles row uses two bind parameters; 500 servers per batch
+	// stays well below SQLite's bind parameter limit.
+	trafficSummaryBatchSize = 500
 )
 
 // TrafficItem is the traffic of one server, node or forward in the current
@@ -314,14 +317,24 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 		return items[ref]
 	}
 
-	// Servers whose cycles start together share one query.
-	starts := map[int64]bool{}
-	for _, start := range cycles {
-		starts[start.Unix()] = true
+	type serverCycle struct {
+		serverID  string
+		startHour int64
 	}
-	for start := range starts {
-		rows, err := s.db.QueryContext(ctx, `SELECT r.kind,r.ref_id,SUM(h.rx),SUM(h.tx) FROM traffic_refs r CROSS JOIN traffic_hourly h
-			WHERE h.ref=r.id AND h.hour>=? GROUP BY r.id`, start)
+	serverCycles := make([]serverCycle, 0, len(cycles))
+	for serverID, start := range cycles {
+		serverCycles = append(serverCycles, serverCycle{serverID: serverID, startHour: start.Unix()})
+	}
+	slices.SortFunc(serverCycles, func(a, b serverCycle) int {
+		return strings.Compare(a.serverID, b.serverID)
+	})
+	for start := 0; start < len(serverCycles); start += trafficSummaryBatchSize {
+		batch := serverCycles[start:min(start+trafficSummaryBatchSize, len(serverCycles))]
+		args := make([]any, 0, len(batch)*2)
+		for _, cycle := range batch {
+			args = append(args, cycle.serverID, cycle.startHour)
+		}
+		rows, err := s.db.QueryContext(ctx, trafficSummaryCycleQuery(len(batch)), args...)
 		if err != nil {
 			return TrafficSummary{}, err
 		}
@@ -332,7 +345,7 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 				rows.Close()
 				return TrafficSummary{}, err
 			}
-			if serverID, exists := entities[ref]; exists && cycles[serverID].Unix() == start {
+			if _, exists := entities[ref]; exists {
 				current := item(ref)
 				current.RX, current.TX = received, sent
 			}
@@ -513,4 +526,17 @@ func trafficPeriods(span string, now time.Time, resetDay int) ([]time.Time, erro
 func deleteTraffic(ctx context.Context, tx *sql.Tx, kind, id string) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM traffic_refs WHERE kind=? AND ref_id=?`, kind, id)
 	return err
+}
+
+func trafficSummaryCycleQuery(count int) string {
+	var b strings.Builder
+	b.WriteString(`WITH server_cycles(server_id,start_hour) AS (VALUES `)
+	for i := range count {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`(?,?)`)
+	}
+	b.WriteString(`) SELECT r.kind,r.ref_id,SUM(h.rx),SUM(h.tx) FROM server_cycles sc CROSS JOIN traffic_refs r ON r.server_id=sc.server_id CROSS JOIN traffic_hourly h ON h.ref=r.id AND h.hour>=sc.start_hour GROUP BY r.id`)
+	return b.String()
 }
