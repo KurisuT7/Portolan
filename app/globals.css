@@ -23,7 +23,7 @@
   --watermark: rgb(255 255 255 / 0.035);
   --text: #f3f3f1;
   --text-2: #a6a6ac;
-  --text-3: #74747c;
+  --text-3: #8e8e97;
   --accent: #c6f432;
   --accent-ink: #0b0d02;
   --accent-text: #c6f432;
@@ -34,6 +34,8 @@
   --warn-soft: rgb(255 164 58 / 0.11);
   --bad: #ff5c62;
   --bad-soft: rgb(255 92 98 / 0.11);
+  --danger-bg: #c5222f;
+  --danger-ink: #ffffff;
   --neutral: #6e6e76;
   --reality: #7ea6ff;
   --shadowsocks: #c595ff;
@@ -67,17 +69,19 @@
   --watermark: rgb(16 16 20 / 0.04);
   --text: #121214;
   --text-2: #4d4d55;
-  --text-3: #6b6b74;
+  --text-3: #62626b;
   --accent: #c6f432;
   --accent-ink: #0b0d02;
-  --accent-text: #4a7d00;
+  --accent-text: #3a6300;
   --accent-soft: rgb(122 184 0 / 0.13);
-  --good: #4a7d00;
+  --good: #3a6300;
   --good-soft: rgb(122 184 0 / 0.13);
-  --warn: #b45309;
+  --warn: #92400e;
   --warn-soft: rgb(217 119 6 / 0.12);
-  --bad: #d92626;
+  --bad: #b91c1c;
   --bad-soft: rgb(220 38 38 / 0.09);
+  --danger-bg: #b91c1c;
+  --danger-ink: #ffffff;
   --neutral: #8a8a92;
   --reality: #2f5fd0;
   --shadowsocks: #7c3aed;
@@ -152,8 +156,8 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; font-variant-num
 .btn:hover:not(:disabled) { border-color: var(--line-3); background: var(--hover); }
 .btn-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .btn-primary:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); filter: brightness(1.08); }
-.btn-danger { border-color: var(--bad); background: var(--bad); color: #fff; }
-.btn-danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad); filter: brightness(1.08); }
+.btn-danger { border-color: var(--danger-bg); background: var(--danger-bg); color: var(--danger-ink); }
+.btn-danger:hover:not(:disabled) { border-color: var(--danger-bg); background: var(--danger-bg); filter: brightness(1.08); }
 .btn-danger-quiet { color: var(--bad); }
 .btn-danger-quiet:hover:not(:disabled) { border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: var(--bad-soft); }
 .btn-sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; }
