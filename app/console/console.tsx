@@ -11,6 +11,7 @@ import { HistoryProvider } from "./history";
 import { useRoute } from "./hooks";
 import { CodeBlock, Dialog, ErrorText, Field, Spinner, toast, Toaster } from "./ui";
 import { OverviewPage } from "./overview";
+import { CoreDialog } from "./cores";
 import { ServerForm, ServerPage, ServersPage } from "./servers";
 import { NodeForm, NodesPage } from "./nodes";
 import { ForwardForm, ForwardsPage } from "./forwards";
@@ -256,6 +257,14 @@ function Shell({ control }: { control: ConsoleControl }) {
   const panelUpdate = usePanelUpdate();
   const [updating, setUpdating] = useState(false);
   const [creating, setCreating] = useState<PaletteAction | null>(null);
+  function handlePaletteAction(action: PaletteAction) {
+    if ((action === "node" || action === "forward") && data.servers.length === 0) {
+      toast("请先添加至少一台服务器，再创建节点或转发", "bad");
+      setCreating("server");
+      return;
+    }
+    setCreating(action);
+  }
   const pageKey = "id" in route ? `${route.page}:${route.id}` : route.page;
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -301,7 +310,8 @@ function Shell({ control }: { control: ConsoleControl }) {
           </footer>
           {security && <SecurityDialog control={control} onClose={() => setSecurity(false)} />}
           {updating && <PanelUpdateDialog control={panelUpdate} onClose={() => setUpdating(false)} />}
-          {palette && <CommandPalette onClose={() => setPalette(false)} onAction={setCreating} />}
+          {palette && <CommandPalette onClose={() => setPalette(false)} onAction={handlePaletteAction} />}
+          {creating === "cores" && <CoreDialog onClose={() => setCreating(null)} />}
           {creating === "server" && <ServerForm onClose={() => setCreating(null)} />}
           {creating === "node" && data.servers.length > 0 && <NodeForm onClose={() => setCreating(null)} />}
           {creating === "forward" && data.servers.length > 0 && <ForwardForm onClose={() => setCreating(null)} />}

@@ -61,7 +61,12 @@ export function ForwardsPage({ server }: { server?: string }) {
             <button className="btn" disabled={!!errors.forwards || data.forwards.length < 2} onClick={() => setSorting(true)}>
               <ArrowUpDown size={16} />排序
             </button>
-            <button className="btn btn-primary" disabled={!data.servers.length || !!(errors.forwards || errors.servers || errors.nodes)} onClick={() => setCreating(true)}>
+            <button
+              className="btn btn-primary"
+              disabled={!data.servers.length || !!(errors.forwards || errors.servers || errors.nodes)}
+              title={!data.servers.length ? "请先添加至少一台服务器" : undefined}
+              onClick={() => setCreating(true)}
+            >
               <Plus size={16} />添加转发
             </button>
           </>
@@ -75,7 +80,14 @@ export function ForwardsPage({ server }: { server?: string }) {
         </select>
       </div>
       {rows.length ? <RouteGrid forwards={rows} sorting={sorting} onMove={move} /> : (
-        <Empty>{errors.forwards ? "暂时无法读取转发。" : needle || server ? "没有匹配的转发" : "转发把入口服务器的端口连到目标节点或任意地址。"}</Empty>
+        <Empty>
+          {errors.forwards ? "暂时无法读取转发。" : needle || server ? "没有匹配的转发" : !data.servers.length ? (
+            <div className="empty-stack">
+              <p>还没有服务器。请先添加并接入至少一台服务器，再配置转发线路。</p>
+              <a className="btn btn-sm btn-primary" href={routeHref({ page: "servers" })}>前往服务器页面</a>
+            </div>
+          ) : "转发把入口服务器的端口连到目标节点或任意地址。"}
+        </Empty>
       )}
       {creating && <ForwardForm ingressId={server} onClose={() => setCreating(false)} />}
     </>

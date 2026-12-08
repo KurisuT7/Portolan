@@ -64,7 +64,12 @@ export function NodesPage({ server }: { server?: string }) {
         title="节点"
         meta={errors.nodes ? "节点数据未更新" : `${data.nodes.length} 个 · ${data.nodes.filter((node) => !node.managed).length} 个由 Agent 发现`}
         actions={
-          <button className="btn btn-primary" disabled={!data.servers.length || !!errors.nodes || !!errors.servers} onClick={() => setCreating(true)}>
+          <button
+            className="btn btn-primary"
+            disabled={!data.servers.length || !!errors.nodes || !!errors.servers}
+            title={!data.servers.length ? "请先添加至少一台服务器" : undefined}
+            onClick={() => setCreating(true)}
+          >
             <Plus size={16} />添加节点
           </button>
         }
@@ -83,7 +88,14 @@ export function NodesPage({ server }: { server?: string }) {
         />
       </div>
       {rows.length ? <NodeList nodes={rows} grouped /> : (
-        <Empty>{errors.nodes ? "暂时无法读取节点。" : filtered ? "没有匹配的节点" : "还没有节点。添加节点，或等待 Agent 发现服务器上已有的服务。"}</Empty>
+        <Empty>
+          {errors.nodes ? "暂时无法读取节点。" : filtered ? "没有匹配的节点" : !data.servers.length ? (
+            <div className="empty-stack">
+              <p>还没有服务器。请先添加并接入至少一台服务器，再创建节点。</p>
+              <a className="btn btn-sm btn-primary" href={routeHref({ page: "servers" })}>前往服务器页面</a>
+            </div>
+          ) : "还没有节点。添加节点，或等待 Agent 发现服务器上已有的服务。"}
+        </Empty>
       )}
       {creating && <NodeForm serverId={server} onClose={() => setCreating(false)} />}
     </>

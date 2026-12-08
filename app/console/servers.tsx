@@ -10,7 +10,7 @@ import { regionParts, targetsServer } from "../lib/fleet";
 import { relativeTime, timeLabel } from "../lib/format";
 import { moveWithin } from "../lib/order";
 import { routeHref } from "../lib/routing";
-import { coresReady } from "../lib/cores";
+import { coreLabels, coresReady, missingCores } from "../lib/cores";
 import { configurationState, realmForwardId, serverState, singBoxUnit, unitState } from "../lib/status";
 import { cycleWord, formatBytes, totalBytes, trafficOf } from "../lib/traffic";
 import { CoreDialog, CoreLine } from "./cores";
@@ -34,6 +34,8 @@ export function ServersPage() {
   const [cores, setCores] = useState(false);
   const [sorting, setSorting] = useState(false);
   const rows = data.servers.filter((server) => matches(server, query));
+  const ready = coresReady(data.cores);
+  const promoteCores = !ready && !errors.cores;
   function move(active: string, over: string) {
     const order = moveWithin(data.servers.map((server) => server.id), rows.map((server) => server.id), active, over);
     reorder("servers", order).catch((failure) => toast(errorText(failure), "bad"));
@@ -50,10 +52,10 @@ export function ServersPage() {
             <button className="btn" disabled={!!errors.servers || data.servers.length < 2} onClick={() => setSorting(true)}>
               <ArrowUpDown size={16} />排序
             </button>
-            <button className="btn" disabled={!!errors.cores} onClick={() => setCores(true)}>
+            <button className={`btn${promoteCores ? " btn-primary" : ""}`} disabled={!!errors.cores} onClick={() => setCores(true)}>
               <Cpu size={16} />核心版本
             </button>
-            <button className="btn btn-primary" disabled={!!errors.servers} onClick={() => setCreating(true)}>
+            <button className={`btn${promoteCores ? "" : " btn-primary"}`} disabled={!!errors.servers} onClick={() => setCreating(true)}>
               <Plus size={16} />添加服务器
             </button>
           </>
@@ -66,7 +68,7 @@ export function ServersPage() {
         </div>
       )}
       {rows.length ? <ServerGrid servers={rows} sorting={sorting} onMove={move} /> : (
-        <Empty>{errors.servers ? "暂时无法读取服务器。" : query ? "没有匹配的服务器" : "添加服务器后，在服务器上运行安装命令即可接入。"}</Empty>
+        <Empty>{errors.servers ? "暂时无法读取服务器。" : query ? "没有匹配的服务器" : promoteCores ? "请先配置 sing-box 和 Realm 核心版本，再添加服务器并运行安装命令接入。" : "添加服务器后，在服务器上运行安装命令即可接入。"}</Empty>
       )}
       {creating && <ServerForm onClose={() => setCreating(false)} />}
       {cores && <CoreDialog onClose={() => setCores(false)} />}
@@ -397,9 +399,32 @@ function RuntimeFact({ server }: { server: ApiServer }) {
   );
 }
 
+function CorePreflightGuard({ compact = false, onConfigure }: { compact?: boolean; onConfigure: () => void }) {
+  const { data, errors } = useFleet();
+  const missing = missingCores(data.cores).map((core) => coreLabels[core]).join(" 和 ");
+  return (
+    <div className={`core-guard${compact ? " core-guard-compact" : ""}`} role="status">
+      <div className="core-guard-body">
+        <strong>请先配置核心版本</strong>
+        <span>
+          {errors.cores
+            ? "暂时无法读取核心版本状态，请稍后重试。"
+            : `面板尚未选择 ${missing || "sing-box 和 Realm"} 目标版本，此时生成的安装命令会因缺少核心而失败。`}
+        </span>
+      </div>
+      <button type="button" className="btn btn-sm btn-primary" disabled={!!errors.cores} onClick={onConfigure}>
+        <Cpu size={14} />配置核心版本
+      </button>
+    </div>
+  );
+}
+
 function InstallPanel({ server }: { server: ApiServer }) {
+  const { data } = useFleet();
   const [busy, setBusy] = useState(false);
   const [enrollment, setEnrollment] = useState<CreateServerResponse | null>(null);
+  const [coresOpen, setCoresOpen] = useState(false);
+  const ready = coresReady(data.cores);
   async function generate() {
     setBusy(true);
     try {
@@ -416,30 +441,45 @@ function InstallPanel({ server }: { server: ApiServer }) {
         <h2>安装 Agent</h2>
         <p className="muted">以 root 在这台服务器上运行安装命令。Agent 会上报地址和已有节点，不接管已有服务。</p>
       </div>
-      {enrollment ? <EnrollmentCommand enrollment={enrollment} /> : (
+      {enrollment ? <EnrollmentCommand enrollment={enrollment} /> : !ready ? <CorePreflightGuard onConfigure={() => setCoresOpen(true)} /> : (
         <button className="btn btn-primary" disabled={busy} onClick={generate}>
           {busy ? <Spinner size={15} /> : <KeyRound size={15} />}生成安装命令
         </button>
       )}
+      {coresOpen && <CoreDialog onClose={() => setCoresOpen(false)} />}
     </div>
   );
 }
 
 function EnrollmentCommand({ enrollment }: { enrollment: CreateServerResponse }) {
   const { data } = useFleet();
+  const [coresOpen, setCoresOpen] = useState(false);
+  const ready = coresReady(data.cores);
   return (
-    <div className="stack">
-      {!coresReady(data.cores) && <p className="core-error">面板还没有选择 sing-box 和 Realm 版本，安装命令会失败。请先在「服务器 → 核心版本」中设置。</p>}
-      <CodeBlock value={enrollment.enrollment_hint} label="复制安装命令" />
-      <p className="hint">{Math.round(enrollment.expires_in_seconds / 60)} 分钟内有效，只能使用一次。</p>
-    </div>
+    <>
+      {ready ? (
+        <div className="stack">
+          <CodeBlock value={enrollment.enrollment_hint} label="复制安装命令" />
+          <p className="hint">{Math.round(enrollment.expires_in_seconds / 60)} 分钟内有效，只能使用一次。</p>
+        </div>
+      ) : (
+        <div className="stack">
+          <CorePreflightGuard onConfigure={() => setCoresOpen(true)} />
+          <p className="hint">完成核心版本配置后，这里会立即显示可复制的一次性安装命令。</p>
+        </div>
+      )}
+      {coresOpen && <CoreDialog onClose={() => setCoresOpen(false)} />}
+    </>
   );
 }
 
 function InstallDialog({ server, onClose }: { server: ApiServer; onClose: () => void }) {
+  const { data } = useFleet();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [enrollment, setEnrollment] = useState<CreateServerResponse | null>(null);
+  const [coresOpen, setCoresOpen] = useState(false);
+  const ready = coresReady(data.cores);
   async function generate() {
     setBusy(true);
     setError("");
@@ -455,7 +495,10 @@ function InstallDialog({ server, onClose }: { server: ApiServer; onClose: () => 
     <Dialog title="重装 Agent" onClose={onClose} busy={busy}>
       <div className="dialog-body">
         {enrollment ? <EnrollmentCommand enrollment={enrollment} /> : (
-          <p>为「{server.name}」生成新的安装命令，用于重装或升级 Agent。之前生成且未使用的命令会失效。</p>
+          <>
+            <p>为「{server.name}」生成新的安装命令，用于重装或升级 Agent。之前生成且未使用的命令会失效。</p>
+            {!ready && <CorePreflightGuard compact onConfigure={() => setCoresOpen(true)} />}
+          </>
         )}
         <ErrorText>{error}</ErrorText>
       </div>
@@ -463,10 +506,11 @@ function InstallDialog({ server, onClose }: { server: ApiServer; onClose: () => 
         {enrollment ? <button className="btn btn-primary" onClick={onClose}>完成</button> : (
           <>
             <button className="btn" disabled={busy} onClick={onClose}>取消</button>
-            <button className="btn btn-primary" disabled={busy} onClick={generate}>{busy && <Spinner size={15} />}生成命令</button>
+            <button className="btn btn-primary" disabled={busy || !ready} onClick={generate}>{busy && <Spinner size={15} />}生成命令</button>
           </>
         )}
       </div>
+      {coresOpen && <CoreDialog onClose={() => setCoresOpen(false)} />}
     </Dialog>
   );
 }
@@ -507,12 +551,14 @@ function NatPortsField({ rows, onChange, ipv6 }: { rows: MappingRow[]; onChange:
 }
 
 export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: () => void }) {
-  const { refresh } = useFleet();
+  const { data, refresh } = useFleet();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [enrollment, setEnrollment] = useState<CreateServerResponse | null>(null);
   const [address, setAddress] = useState(server?.address ?? "");
   const [natRows, setNatRows] = useState<MappingRow[]>(() => mappingRows(server?.nat_ports));
+  const [coresOpen, setCoresOpen] = useState(false);
+  const ready = coresReady(data.cores);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -579,7 +625,8 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
               </Field>
             </>
           )}
-          {!server && <p className="hint">创建后生成一次性安装命令，地址和地区由 Agent 自动识别。</p>}
+          {!server && !ready && <CorePreflightGuard compact onConfigure={() => setCoresOpen(true)} />}
+          {!server && ready && <p className="hint">创建后生成一次性安装命令，地址和地区由 Agent 自动识别。</p>}
           <ErrorText>{error}</ErrorText>
         </fieldset>
         <div className="dialog-footer">
@@ -590,6 +637,7 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
           </button>
         </div>
       </form>
+      {coresOpen && <CoreDialog onClose={() => setCoresOpen(false)} />}
     </Dialog>
   );
 }

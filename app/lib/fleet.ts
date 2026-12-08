@@ -1,6 +1,6 @@
 import type { ApiCores, ApiForward, ApiForwardProbe, ApiJob, ApiNode, ApiServer, ApiTraffic } from "./api";
 import { agentUpdateState } from "./agent.ts";
-import { coreLabels, coreNames, serverCoreState } from "./cores.ts";
+import { coreLabels, coreNames, coresReady, coreTarget, missingCores, serverCoreState } from "./cores.ts";
 import { formatEndpoint } from "./endpoints.ts";
 import { relativeTime } from "./format.ts";
 import { protocolLabels } from "./nodes.ts";
@@ -79,6 +79,18 @@ const sentence = (text: string) => text.replace(/。$/, "");
 // agentVersion is the Agent release the panel serves.
 export function attentionItems(fleet: Fleet, index: FleetIndex, unavailable: Partial<Record<keyof Fleet, unknown>>, now: number, agentVersion = "") {
   const items: Attention[] = [];
+  if (!unavailable.cores) {
+    const missing = missingCores(fleet.cores);
+    if (missing.length) {
+      items.push({
+        key: "cores:missing",
+        tone: "neutral",
+        title: "核心版本",
+        detail: `尚未选择 ${missing.map((core) => coreLabels[core]).join(" 和 ")} 目标版本`,
+        route: { page: "servers" },
+      });
+    }
+  }
   if (!unavailable.servers) {
     for (const server of fleet.servers) {
       const state = serverState(server, now);
@@ -113,6 +125,101 @@ export function attentionItems(fleet: Fleet, index: FleetIndex, unavailable: Par
     }
   }
   return items;
+}
+
+export function overviewHeroState(fleet: Fleet, attention: Attention[], errors: Partial<Record<keyof Fleet, unknown>>) {
+  const unavailable = Object.keys(errors).length > 0;
+  if (unavailable) return { tone: "neutral" as StatusTone, label: "数据未更新", unavailable: true, setupNeeded: false };
+  const problems = attention.filter((item) => item.tone !== "neutral").length;
+  if (problems > 0) {
+    const tone: StatusTone = attention.some((item) => item.tone === "bad") ? "bad" : "warn";
+    return { tone, label: `${problems} 项需要处理`, unavailable: false, setupNeeded: false };
+  }
+  const setupNeeded = !coresReady(fleet.cores) || fleet.servers.length === 0;
+  if (setupNeeded) return { tone: "neutral" as StatusTone, label: "待完成设置", unavailable: false, setupNeeded: true };
+  return { tone: "good" as StatusTone, label: "运行正常", unavailable: false, setupNeeded: false };
+}
+
+export type SetupStepId = "cores" | "server" | "node" | "forward";
+
+export type SetupStep = {
+  id: SetupStepId;
+  title: string;
+  detail: string;
+  done: boolean;
+  actionLabel: string;
+  disabled: boolean;
+  optional?: boolean;
+  pendingServerId?: string;
+};
+
+export function onboardingChecklist(fleet: Fleet, index: FleetIndex, now: number) {
+  const summary = fleetSummary(fleet, index, now);
+  const ready = coresReady(fleet.cores);
+  const missing = missingCores(fleet.cores);
+  const singBox = coreTarget(fleet.cores, "sing-box");
+  const realm = coreTarget(fleet.cores, "realm");
+  const pendingServer = fleet.servers.find((server) => serverState(server, now).label === "待安装");
+  const hasServers = fleet.servers.length > 0;
+
+  const steps: SetupStep[] = [
+    {
+      id: "cores",
+      title: "选择核心版本",
+      detail: ready
+        ? `sing-box ${singBox!.version} · Realm ${realm!.version}`
+        : `需先选择并校验 ${missing.map((core) => coreLabels[core]).join(" 和 ")} 官方版本，安装命令才能生效。`,
+      done: ready,
+      actionLabel: ready ? "查看版本" : "选择核心版本",
+      disabled: false,
+    },
+    {
+      id: "server",
+      title: "添加并接入服务器",
+      detail: summary.online > 0
+        ? `已有 ${summary.online} 台服务器在线`
+        : pendingServer
+          ? `已添加「${pendingServer.name}」，请在其主机上运行安装命令接入 Agent。`
+          : hasServers
+            ? `已添加 ${fleet.servers.length} 台服务器，等待 Agent 上线。`
+            : "创建服务器记录并在主机上运行一次性安装命令。",
+      done: summary.online > 0,
+      actionLabel: "添加服务器",
+      disabled: false,
+      pendingServerId: summary.online === 0 ? pendingServer?.id : undefined,
+    },
+    {
+      id: "node",
+      title: "创建首个节点",
+      detail: fleet.nodes.length > 0
+        ? `已有 ${fleet.nodes.length} 个节点`
+        : hasServers
+          ? "在服务器上创建 VLESS Reality、Shadowsocks 或 Snell 节点。"
+          : "请先添加至少一台服务器，再创建代理节点。",
+      done: fleet.nodes.length > 0,
+      actionLabel: "添加节点",
+      disabled: !hasServers,
+    },
+    {
+      id: "forward",
+      title: "配置转发线路",
+      detail: fleet.forwards.length > 0
+        ? `已有 ${fleet.forwards.length} 条转发线路`
+        : hasServers
+          ? "可选。将入口服务器的端口转发到目标节点或自定义地址，并监控延迟。"
+          : "可选。添加服务器后，可将入口端口转发到目标节点或地址。",
+      done: fleet.forwards.length > 0,
+      actionLabel: "添加转发",
+      disabled: !hasServers,
+      optional: true,
+    },
+  ];
+
+  const incomplete = !ready || summary.online === 0 || fleet.nodes.length === 0;
+  const completed = steps.filter((step) => step.done).length;
+  const nextStepId = steps.find((step) => !step.done)?.id ?? null;
+
+  return { incomplete, completed, total: steps.length, nextStepId, steps };
 }
 
 // GeoIP stores regions as "JP · 东京"; operators may also type "JP Tokyo".

@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attentionItems, buildIndex, fleetSummary, forwardTarget, regionParts, routeState, targetsServer } from "../app/lib/fleet.ts";
+import { attentionItems, buildIndex, fleetSummary, forwardTarget, onboardingChecklist, overviewHeroState, regionParts, routeState, targetsServer } from "../app/lib/fleet.ts";
 import { parseTime, relativeTime } from "../app/lib/format.ts";
 import { chartScale, latencyRuns, probeState } from "../app/lib/quality.ts";
 import { parseRoute, routeHref } from "../app/lib/routing.ts";
 import { configurationState, forwardUnit, realmForwardId, singBoxUnit, stoppedUnits, unitState } from "../app/lib/status.ts";
-import { coreSummary, coresReady, serverCoreState } from "../app/lib/cores.ts";
+import { coreSummary, coresReady, missingCores, serverCoreState } from "../app/lib/cores.ts";
 import { agentUpdateState, agentUpdateSummary, olderRelease } from "../app/lib/agent.ts";
 
 const now = Date.parse("2026-10-05T12:00:00Z");
 const fresh = "2026-10-05T11:59:30Z";
 const noTraffic = { since: "", items: [] };
 const noCores = { targets: [], jobs: [] };
+const readyCores = {
+  targets: [
+    { core: "sing-box", version: "1.14.2", updated_at: fresh },
+    { core: "realm", version: "2.9.6", updated_at: fresh },
+  ],
+  jobs: [],
+};
 
 test("routes round-trip and accept legacy hashes", () => {
   for (const route of [
@@ -76,7 +83,7 @@ test("fleet index resolves targets and surfaces only actionable problems", () =>
     { id: "j2", server_id: "a", type: "sync", state: "failed", result: JSON.stringify({ message: "核心配置校验失败，未切换到新配置。" }), created_at: fresh },
     { id: "j1", server_id: "a", type: "sync", state: "succeeded", created_at: "2026-10-05T10:00:00Z" },
   ];
-  const fleet = { servers, nodes, forwards, probes, config, cores: noCores, traffic: noTraffic };
+  const fleet = { servers, nodes, forwards, probes, config, cores: readyCores, traffic: noTraffic };
   const index = buildIndex(fleet);
   assert.equal(index.config.get("a").id, "j2");
   assert.deepEqual(index.forwardsByIngress.get("a").map((item) => item.id), ["f1", "f2"]);
@@ -136,7 +143,7 @@ test("service state is claimed only from a fresh Agent report", () => {
   assert.equal(realmForwardId("portolan-realm@f2.service"), "f2");
 
   const forwards = [{ id: "f2", ingress_server_id: "a", name: "到地址", listen_port: 1001, networks: ["tcp"], target_host: "2001:db8::1", target_port: 80, engine: "realm", enabled: true }];
-  const fleet = { servers: [server], nodes: [], forwards, probes: [], config: [], cores: noCores, traffic: noTraffic };
+  const fleet = { servers: [server], nodes: [], forwards, probes: [], config: [], cores: readyCores, traffic: noTraffic };
   const items = attentionItems(fleet, buildIndex(fleet), {}, now);
   assert.deepEqual(items.map((item) => [item.key, item.detail]), [["unit:a:portolan-realm@f2.service", "转发「到地址」未运行 · 反复重启"]]);
   assert.deepEqual(stoppedUnits({ ...server, last_seen_at: "2026-10-05T11:00:00Z" }, now), []);
@@ -186,7 +193,10 @@ test("failed core and Agent updates need attention until they are retried", () =
   const server = (id) => ({ id, name: id, address: "203.0.113.1", agent_status: "online", last_seen_at: fresh, egress_ipv4: true, egress_ipv6: false, runtime });
   const failed = (server_id, type, message) => ({ id: `${server_id}-${type}`, server_id, type, state: "failed", result: JSON.stringify({ message }), created_at: fresh });
   const cores = {
-    targets: [{ core: "sing-box", version: "1.14.3", updated_at: "2026-10-05T11:00:00Z" }],
+    targets: [
+      { core: "sing-box", version: "1.14.3", updated_at: "2026-10-05T11:00:00Z" },
+      { core: "realm", version: "2.9.6", updated_at: "2026-10-05T11:00:00Z" },
+    ],
     jobs: [
       failed("a", "update-sing-box", "新核心没有正常运行，已换回原版本。"),
       failed("b", "update-sing-box", "新核心没有正常运行，换回原版本时也出错，请立即检查服务器。"),
@@ -240,4 +250,77 @@ test("Agent update state follows the reported version and the latest update job"
   assert.deepEqual(agentUpdateSummary(servers, "v0.3.0", jobs), { updatable: 2, reinstall: 1, updating: 1 });
   // A development panel has no release to offer.
   assert.deepEqual(agentUpdateState(servers[1], "dev", []), { kind: "current" });
+});
+
+test("fresh installs surface missing cores, neutral setup status, and a four-step onboarding checklist", () => {
+  const emptyFleet = { servers: [], nodes: [], forwards: [], probes: [], config: [], cores: noCores, traffic: noTraffic };
+  const emptyIndex = buildIndex(emptyFleet);
+
+  assert.deepEqual(missingCores(noCores), ["sing-box", "realm"]);
+  assert.deepEqual(missingCores({ targets: [{ core: "sing-box", version: "1.14.2", updated_at: fresh }], jobs: [] }), ["realm"]);
+  assert.deepEqual(missingCores(readyCores), []);
+
+  const attention = attentionItems(emptyFleet, emptyIndex, {}, now);
+  assert.deepEqual(attention.map((item) => [item.key, item.tone, item.detail]), [
+    ["cores:missing", "neutral", "尚未选择 sing-box 和 Realm 目标版本"],
+  ]);
+  assert.deepEqual(attentionItems(emptyFleet, emptyIndex, { cores: "failed" }, now), []);
+
+  assert.deepEqual(overviewHeroState(emptyFleet, attention, {}), {
+    tone: "neutral",
+    label: "待完成设置",
+    unavailable: false,
+    setupNeeded: true,
+  });
+  // Any control-plane resource failure takes precedence over the setup state.
+  assert.deepEqual(overviewHeroState(emptyFleet, attention, { cores: "timeout" }), {
+    tone: "neutral",
+    label: "数据未更新",
+    unavailable: true,
+    setupNeeded: false,
+  });
+
+  const step1 = onboardingChecklist(emptyFleet, emptyIndex, now);
+  assert.equal(step1.incomplete, true);
+  assert.equal(step1.completed, 0);
+  assert.equal(step1.nextStepId, "cores");
+  assert.deepEqual(step1.steps.map((step) => [step.id, step.done, step.disabled]), [
+    ["cores", false, false],
+    ["server", false, false],
+    ["node", false, true],
+    ["forward", false, true],
+  ]);
+
+  // After configuring cores, hero still reports neutral setup status until a server is added.
+  const coresOnly = { ...emptyFleet, cores: readyCores };
+  const coresOnlyIndex = buildIndex(coresOnly);
+  assert.equal(overviewHeroState(coresOnly, attentionItems(coresOnly, coresOnlyIndex, {}, now), {}).label, "待完成设置");
+  const step2 = onboardingChecklist(coresOnly, coresOnlyIndex, now);
+  assert.equal(step2.incomplete, true);
+  assert.equal(step2.completed, 1);
+  assert.equal(step2.nextStepId, "server");
+
+  // Pending server enables node/forward actions and keeps step 2 incomplete until online.
+  const pendingServer = { id: "s1", name: "东京", address: "", agent_status: "pending", egress_ipv4: false, egress_ipv6: false };
+  const withPending = { ...coresOnly, servers: [pendingServer] };
+  const step2Pending = onboardingChecklist(withPending, buildIndex(withPending), now);
+  assert.equal(step2Pending.incomplete, true);
+  assert.equal(step2Pending.nextStepId, "server");
+  assert.equal(step2Pending.steps[1].pendingServerId, "s1");
+  assert.equal(step2Pending.steps[2].disabled, false);
+
+  // Online server + node completes required setup and shows healthy hero.
+  const onlineServer = { ...pendingServer, agent_status: "online", last_seen_at: fresh, egress_ipv4: true };
+  const node = { id: "n1", server_id: "s1", name: "节点", protocol: "vless-reality", listen_port: 443, enabled: true, managed: true, profile: "Reality" };
+  const readyFleet = { ...coresOnly, servers: [onlineServer], nodes: [node] };
+  const readyIndex = buildIndex(readyFleet);
+  assert.deepEqual(overviewHeroState(readyFleet, attentionItems(readyFleet, readyIndex, {}, now), {}), {
+    tone: "good",
+    label: "运行正常",
+    unavailable: false,
+    setupNeeded: false,
+  });
+  const doneChecklist = onboardingChecklist(readyFleet, readyIndex, now);
+  assert.equal(doneChecklist.incomplete, false);
+  assert.equal(doneChecklist.completed, 3);
 });

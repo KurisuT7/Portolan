@@ -11,6 +11,10 @@ export function coresReady(cores: ApiCores) {
   return coreNames.every((core) => coreTarget(cores, core));
 }
 
+export function missingCores(cores: ApiCores): CoreName[] {
+  return coreNames.filter((core) => !coreTarget(cores, core));
+}
+
 export function installedCore(server: ApiServer, core: CoreName) {
   return (core === "realm" ? server.runtime?.realm_version : server.runtime?.sing_box_version) || "";
 }
