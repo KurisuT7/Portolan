@@ -141,6 +141,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/forwards/{id}", s.withAdmin(s.updateForward))
 	mux.HandleFunc("DELETE /api/v1/forwards/{id}", s.withAdmin(s.deleteForward))
 	mux.HandleFunc("POST /api/v1/forwards/{id}/probe", s.withAdmin(s.triggerForwardProbe))
+	mux.HandleFunc("GET /api/v1/forwards/probe-history", s.withAdmin(s.forwardProbeHistories))
 	mux.HandleFunc("GET /api/v1/forwards/{id}/probe-history", s.withAdmin(s.forwardProbeHistory))
 	mux.HandleFunc("GET /api/v1/forward-probes", s.withAdmin(s.listForwardProbes))
 	mux.HandleFunc("GET /api/v1/traffic", s.withAdmin(s.trafficSummary))

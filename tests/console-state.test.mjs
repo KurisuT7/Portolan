@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { configurationState, serverState } from "../app/lib/status.ts";
 import { latencySegments, sampleIndexAt, buildQualityIncidents } from "../app/lib/quality.ts";
+import { isSparklineRoute } from "../app/lib/routing.ts";
 
 const now = Date.parse("2026-09-12T00:00:00Z");
 const job = { id: "sync-1", server_id: "server-1", type: "sync", state: "succeeded", created_at: "2026-09-11T23:58:00Z" };
@@ -58,4 +59,13 @@ test("chart pointer selection is bounded and missing buckets split incidents", (
   ], "2026-09-11T23:45:00Z");
   assert.equal(incidents.length, 2);
   assert.equal(incidents[0].end, "2026-09-11T23:15:00Z");
+});
+
+test("isSparklineRoute enables polling only on routes rendering RouteGrid", () => {
+  assert.equal(isSparklineRoute("overview"), true);
+  assert.equal(isSparklineRoute("forwards"), true);
+  assert.equal(isSparklineRoute("server"), true);
+  assert.equal(isSparklineRoute("servers"), false);
+  assert.equal(isSparklineRoute("nodes"), false);
+  assert.equal(isSparklineRoute("forward"), false);
 });

@@ -345,6 +345,7 @@ export function MenuButton({ label, items, children, title, disabled }: { label:
 }
 
 export function Sparkline({ points, tone, height = 44 }: { points: ApiForwardProbeHistoryPoint[]; tone: Tone; height?: number }) {
+  const gradient = useId();
   const width = 300;
   const measured = points.map((point, index) => ({ index, point })).filter(({ point }) => hasLatency(point));
   if (measured.length < 2) return <div className="spark spark-empty" style={{ height }} />;
@@ -355,7 +356,6 @@ export function Sparkline({ points, tone, height = 44 }: { points: ApiForwardPro
   const y = (value: number) => height - 2 - ((value - min) / Math.max(1, max - min)) * (height - 6);
   const line = measured.map(({ index, point }, position) => `${position ? "L" : "M"}${x(index).toFixed(1)},${y(point.latency).toFixed(1)}`).join(" ");
   const area = `${line} L${x(measured.at(-1)!.index).toFixed(1)},${height} L${x(measured[0].index).toFixed(1)},${height} Z`;
-  const gradient = `spark-${tone}`;
   return (
     <svg className={`spark tone-${tone}`} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ height }} aria-hidden="true">
       <defs>

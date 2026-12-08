@@ -114,3 +114,26 @@ test("authentication failures preserve HTTP status for the login gate", async (t
     (error) => error instanceof ApiError && error.status === 401,
   );
 });
+
+test("probeHistories calls the batch endpoint with optional ids and unwraps items", async (t) => {
+  const calls = [];
+  const sampleHistory = {
+    summary: { availability_percent: 100, avg_latency_ms: 18, p95_latency_ms: 20, avg_jitter_ms: 1, loss_percent: 0, incidents: 0, sample_count: 2, from: "2026-09-11T00:00:00Z", to: "2026-09-12T00:00:00Z" },
+    points: [],
+  };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, init });
+    return Response.json({ items: { fwd_1: sampleHistory } });
+  });
+  const api = new PortolanApi();
+  const all = await api.probeHistories("24h");
+  assert.equal(calls[0].url, "/api/v1/forwards/probe-history?range=24h");
+  assert.deepEqual(all, { fwd_1: sampleHistory });
+
+  const filtered = await api.probeHistories("6h", ["fwd_1", "fwd_2"]);
+  const filteredURL = new URL(calls[1].url, "http://localhost");
+  assert.equal(filteredURL.pathname, "/api/v1/forwards/probe-history");
+  assert.equal(filteredURL.searchParams.get("range"), "6h");
+  assert.equal(filteredURL.searchParams.get("ids"), "fwd_1,fwd_2");
+  assert.deepEqual(filtered, { fwd_1: sampleHistory });
+});

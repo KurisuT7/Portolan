@@ -24,6 +24,10 @@ export function parseRoute(hash: string): Route {
   return { page: "overview" };
 }
 
+export function isSparklineRoute(page: Route["page"]) {
+  return page === "overview" || page === "forwards" || page === "server";
+}
+
 export function routeHref(route: Route) {
   switch (route.page) {
     case "servers":

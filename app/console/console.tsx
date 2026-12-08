@@ -5,7 +5,7 @@ import { CircleAlert, LogOut, RefreshCw, Search, Shield, ShieldCheck } from "luc
 import { ApiError, type TotpSetup } from "../lib/api";
 import { buildIndex } from "../lib/fleet";
 import { clockLabel } from "../lib/format";
-import { routeHref, type Route } from "../lib/routing";
+import { isSparklineRoute, routeHref, type Route } from "../lib/routing";
 import { api, errorText, FleetProvider, resourceNames, useConsole, type ConsoleControl, type Resource } from "./data";
 import { HistoryProvider } from "./history";
 import { useRoute } from "./hooks";
@@ -272,7 +272,7 @@ function Shell({ control }: { control: ConsoleControl }) {
   }, []);
   return (
     <FleetProvider value={fleet}>
-      <HistoryProvider forwards={data.forwards}>
+      <HistoryProvider forwards={data.forwards} active={isSparklineRoute(route.page)}>
         <div className="app">
           <Header
             route={route}

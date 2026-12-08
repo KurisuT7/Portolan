@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { ApiForwardProbeHistory } from "../lib/api";
 import { chartScale, formatProbeWindow, getProbePointWindow, hasLatency, latencyRuns, latencySegments, probeStatusLabel, sampleIndexAt } from "../lib/quality";
 
@@ -15,6 +15,7 @@ export function LatencyChart({ history, selected, onSelect }: {
   onSelect: (index: number | null) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const gradientId = useId();
   const [width, setWidth] = useState(0);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)));
@@ -86,7 +87,7 @@ export function LatencyChart({ history, selected, onSelect }: {
             <text className="chart-empty" x={pad.left + plotWidth / 2} y={pad.top + plotHeight / 2} textAnchor="middle">此时段没有成功的 TCP 建连</text>
           )}
           <defs>
-            <linearGradient id="chart-fill" x1="0" x2="0" y1="0" y2="1">
+            <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
               <stop offset="0" className="chart-fill-top" />
               <stop offset="1" className="chart-fill-bottom" />
             </linearGradient>
@@ -96,6 +97,7 @@ export function LatencyChart({ history, selected, onSelect }: {
               <path
                 key={`area-${run[0]}`}
                 className="chart-area"
+                fill={`url(#${gradientId})`}
                 d={`M${((run[0] + 0.5) * bucket).toFixed(1)},${plotHeight} ${run.map((index) => `L${((index + 0.5) * bucket).toFixed(1)},${(y(points[index].latency) - pad.top).toFixed(1)}`).join(" ")} L${((run.at(-1)! + 0.5) * bucket).toFixed(1)},${plotHeight} Z`}
               />
             ))}

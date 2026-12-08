@@ -358,6 +358,23 @@ export class PortolanApi {
     );
   }
 
+  async probeHistories(
+    range: ProbeHistoryRange,
+    ids?: string[],
+    signal?: AbortSignal,
+  ) {
+    const query = new URLSearchParams({ range });
+    if (ids && ids.length > 0) query.set("ids", ids.join(","));
+    return (
+      (
+        await this.request<{ items: Record<string, ApiForwardProbeHistory> }>(
+          `/api/v1/forwards/probe-history?${query}`,
+          { signal },
+        )
+      ).items ?? {}
+    );
+  }
+
   async traffic(signal?: AbortSignal) {
     return this.request<ApiTraffic>(`/api/v1/traffic?tz=${encodeURIComponent(timeZone())}`, { signal });
   }
