@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUpDown, Check, Plus } from "lucide-react";
+import { ArrowRight, ArrowUpDown, Check, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { ApiError, type ApiForward, type ForwardInput } from "../lib/api";
 import { COPY } from "../lib/copy";
 import { displayPort, serverEndpoint } from "../lib/endpoints";
@@ -18,7 +18,7 @@ import { useHistory } from "./history";
 import { navigate } from "./hooks";
 import { NodeLinkButton, useNodeLink } from "./nodes";
 import { SortableGrid } from "./sortable";
-import { Address, Badge, CopyButton, Dialog, Empty, ErrorText, Field, PageHeader, SearchInput, Segmented, Sparkline, Spinner, Status, toast, type Tone } from "./ui";
+import { Address, Badge, ConfirmDelete, CopyButton, Dialog, DialogCancelButton, DialogGuard, Empty, ErrorText, Field, PageHeader, SearchInput, Segmented, Sparkline, Spinner, Status, toast, type Tone } from "./ui";
 
 export const engineLabels: Record<ApiForward["engine"], string> = { "sing-box": "sing-box", realm: "Realm" };
 
@@ -90,25 +90,31 @@ export function RouteGrid({ forwards, sorting = false, onMove }: { forwards: Api
     <>
       {onMove ? (
         <SortableGrid className="route-grid" items={forwards} sorting={sorting} onMove={onMove}>
-          {(forward) => <RouteCard forward={forward} link={link} />}
+          {(forward) => <RouteCard forward={forward} link={link} sorting={sorting} />}
         </SortableGrid>
       ) : (
-        <div className="route-grid">{forwards.map((forward) => <RouteCard key={forward.id} forward={forward} link={link} />)}</div>
+        <div className="route-grid">{forwards.map((forward) => <RouteCard key={forward.id} forward={forward} link={link} sorting={false} />)}</div>
       )}
       {link.dialog}
     </>
   );
 }
 
-function RouteCard({ forward, link }: { forward: ApiForward; link: ReturnType<typeof useNodeLink> }) {
-  const { errors, index, now } = useFleet();
+function RouteCard({ forward, link, sorting }: { forward: ApiForward; link: ReturnType<typeof useNodeLink>; sorting: boolean }) {
+  const { errors, index, now, refresh } = useFleet();
   const history = useHistory(forward.id);
+  const [toggling, setToggling] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [resubmittedAfter, setResubmittedAfter] = useState<string>();
+  const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const ingress = index.servers.get(forward.ingress_server_id);
   const endpoint = serverEndpoint(ingress, forward.listen_port);
   const target = forwardTarget(forward, index);
   const route = routeState(forward, index, !!(errors.probes || errors.forwards), now);
   const probe = route.probe;
-  const config = configurationState(index.config.get(forward.ingress_server_id), !!errors.config, now, forward.updated_at);
+  const configJob = index.config.get(forward.ingress_server_id);
+  const config = configurationState(configJob, !!errors.config, now, resubmittedAfter || forward.updated_at);
   const measured = probe.tone !== "neutral";
   const latency = !route.stopped && measured && probe.tone !== "bad" ? index.probes.get(forward.id)!.latency_ms : null;
   const summary = history?.summary;
@@ -118,42 +124,150 @@ function RouteCard({ forward, link }: { forward: ApiForward; link: ReturnType<ty
     ...(summary && summary.availability_percent != null ? [`24h 均值 ${milliseconds(summary.avg_latency_ms)}`, `失败率 ${percent(summary.loss_percent)}`] : []),
     ...(!errors.traffic && portsCounted(server) ? [`${cycleWord(server)} ${formatBytes(traffic ? totalBytes(traffic) : 0)}`] : []),
   ];
+
+  async function toggleEnabled() {
+    if (toggling) return;
+    setToggling(true);
+    try {
+      const payload: ForwardInput = {
+        name: forward.name,
+        ingress_server_id: forward.ingress_server_id,
+        listen_port: forward.listen_port,
+        networks: forward.networks,
+        engine: forward.engine,
+        enabled: !forward.enabled,
+        ...(forward.target_node_id
+          ? { target_node_id: forward.target_node_id }
+          : forward.target_server_id
+            ? { target_server_id: forward.target_server_id, target_server_port: forward.target_server_port || forward.target_port }
+            : { target_host: forward.target_host, target_port: forward.target_port }),
+      };
+      await api.updateForward(forward.id, payload);
+      await refresh();
+      toast(forward.enabled ? `已停用 ${forward.name}` : `已启用 ${forward.name}`);
+    } catch (failure) {
+      toast(errorText(failure), "bad");
+    } finally {
+      setToggling(false);
+    }
+  }
+
+  async function resyncIngress() {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const previous = configJob ? Date.parse(configJob.created_at) + 1 : 0;
+      await api.syncServer(forward.ingress_server_id);
+      setResubmittedAfter(new Date(previous).toISOString());
+      toast("已重新提交入口配置");
+      await refresh();
+    } catch (failure) {
+      toast(errorText(failure), "bad");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   return (
-    <article className={`route-card tone-${route.tone}${forward.enabled ? "" : " is-off"}`}>
-      <div className="route-card-head">
-        <a className="card-link" href={routeHref({ page: "forward", id: forward.id })}>{forward.name}</a>
-        <Badge tone={route.tone}>{route.stopped ? "进程未运行" : probeBadge(probe.tone, probe.label)}</Badge>
-      </div>
-      <div className="route-path">
-        <span><em>{regionParts(ingress?.region).code || "··"}</em>{ingress?.name ?? "未知服务器"}</span>
-        <ArrowRight size={13} aria-hidden="true" />
-        <span><em>{regionParts(target.server?.region).code || "··"}</em>{target.title}</span>
-      </div>
-      <div className="route-metric">
-        {latency != null && <strong className="big-number">{latency.toFixed(1)}<small>ms</small></strong>}
-        {route.stopped && <strong className="route-reason">{route.engineDetail}</strong>}
-        {!route.stopped && probe.tone === "bad" && <strong className="route-reason">{probe.detail || "连接失败"}</strong>}
-        {!route.stopped && !measured && <span className="route-reason muted">{probe.label === "仅 UDP" ? "仅 UDP · 不做 TCP 检测" : probe.label}</span>}
-        {facts.length > 0 && (
-          <span className="route-summary">
-            {facts.map((fact, position) => <Fragment key={fact}>{position > 0 && <br />}{fact}</Fragment>)}
+    <>
+      <article className={`route-card tone-${route.tone}${forward.enabled ? "" : " is-off"}${config.tone === "bad" ? " has-config-error" : ""}`}>
+        <div className="route-card-head">
+          <a className="card-link" href={routeHref({ page: "forward", id: forward.id })}>{forward.name}</a>
+          <Badge tone={route.tone}>{route.stopped ? "进程未运行" : probeBadge(probe.tone, probe.label)}</Badge>
+        </div>
+        <div className="route-path">
+          <span><em>{regionParts(ingress?.region).code || "··"}</em>{ingress?.name ?? "未知服务器"}</span>
+          <ArrowRight size={13} aria-hidden="true" />
+          <span><em>{regionParts(target.server?.region).code || "··"}</em>{target.title}</span>
+        </div>
+        <div className="route-metric">
+          {latency != null && <strong className="big-number">{latency.toFixed(1)}<small>ms</small></strong>}
+          {route.stopped && <strong className="route-reason">{route.engineDetail}</strong>}
+          {!route.stopped && probe.tone === "bad" && <strong className="route-reason">{probe.detail || "连接失败"}</strong>}
+          {!route.stopped && !measured && <span className="route-reason muted">{probe.label === "仅 UDP" ? "仅 UDP · 不做 TCP 检测" : probe.label}</span>}
+          {facts.length > 0 && (
+            <span className="route-summary">
+              {facts.map((fact, position) => <Fragment key={fact}>{position > 0 && <br />}{fact}</Fragment>)}
+            </span>
+          )}
+        </div>
+        {forward.enabled && forward.networks.includes("tcp") ? <Sparkline points={history?.points ?? []} tone={probe.tone === "neutral" ? "neutral" : probe.tone} /> : <div className="spark spark-empty" />}
+        <div className="route-card-foot">
+          <span className="copyable">
+            {endpoint ? <Address value={endpoint} /> : <span className="mono">{`地址待识别 · :${forward.listen_port}`}</span>}
+            {endpoint && <CopyButton value={endpoint} label="复制入口地址" />}
           </span>
+          {!sorting && (
+            <div className="route-card-actions">
+              {target.node && forward.enabled && endpoint && (
+                <NodeLinkButton link={link} node={target.node} forward={forward} label={COPY.actions.copyClientLink} title="复制客户端链接，地址和端口已替换为此入口" />
+              )}
+              <button
+                type="button"
+                role="switch"
+                className={`switch-sm${forward.enabled ? " is-on" : ""}`}
+                aria-checked={forward.enabled}
+                aria-label={`${forward.enabled ? "停用" : "启用"} ${forward.name}`}
+                title={forward.enabled ? "停用转发" : "启用转发"}
+                disabled={toggling || !!errors.forwards}
+                onClick={() => void toggleEnabled()}
+              >
+                <span aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                aria-label={`编辑 ${forward.name}`}
+                title="编辑"
+                disabled={!!errors.forwards}
+                onClick={() => setEditing(true)}
+              >
+                <Pencil size={14} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm icon-btn-danger"
+                aria-label={`删除 ${forward.name}`}
+                title="删除"
+                disabled={!!errors.forwards}
+                onClick={() => setDeleting(true)}
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          )}
+        </div>
+        {config.tone === "bad" ? (
+          <div className="route-config-bar">
+            <Status tone="bad">入口配置{config.label}</Status>
+            {config.retry && !sorting && (
+              <button type="button" className="btn btn-sm btn-recover" disabled={syncing} onClick={() => void resyncIngress()}>
+                {syncing ? <Spinner size={13} /> : <RefreshCw size={13} />}重新同步
+              </button>
+            )}
+            {config.detail && <span className="route-config-detail">{config.detail}</span>}
+          </div>
+        ) : (
+          config.tone === "warn" && config.label !== "等待状态确认" && (
+            <Status tone={config.tone}>入口配置{config.label}</Status>
+          )
         )}
-      </div>
-      {forward.enabled && forward.networks.includes("tcp") ? <Sparkline points={history?.points ?? []} tone={probe.tone === "neutral" ? "neutral" : probe.tone} /> : <div className="spark spark-empty" />}
-      <div className="route-card-foot">
-        <span className="copyable">
-          {endpoint ? <Address value={endpoint} /> : <span className="mono">{`地址待识别 · :${forward.listen_port}`}</span>}
-          {endpoint && <CopyButton value={endpoint} label="复制入口地址" />}
-        </span>
-        {target.node && forward.enabled && endpoint && (
-          <NodeLinkButton link={link} node={target.node} forward={forward} label={COPY.actions.copyClientLink} title="复制客户端链接，地址和端口已替换为此入口" />
-        )}
-      </div>
-      {(config.tone === "bad" || (config.tone === "warn" && config.label !== "等待状态确认")) && (
-        <Status tone={config.tone}>入口配置{config.label}</Status>
+      </article>
+      {editing && <ForwardForm initial={forward} onClose={() => setEditing(false)} />}
+      {deleting && (
+        <ConfirmDelete
+          title="删除转发"
+          name={forward.name}
+          description={`将从「${ingress?.name ?? "入口服务器"}」移除此转发规则。`}
+          onClose={() => setDeleting(false)}
+          onConfirm={async () => {
+            await api.deleteForward(forward.id);
+            await refresh();
+            toast(`已删除 ${forward.name}`);
+          }}
+        />
       )}
-    </article>
+    </>
   );
 }
 
@@ -180,6 +294,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<ApiForward | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const groups = groupNodesByServer(data.nodes, data.servers);
   const ingressName = index.servers.get(ingress)?.name ?? "入口";
   const targetName = kind === "node" ? index.nodes.get(targetNode)?.name : kind === "server" ? index.servers.get(targetServer)?.name : host.trim();
@@ -187,6 +302,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   const moved = !!initial && ingress !== initial.ingress_server_id;
 
   function toggleNetwork(network: "tcp" | "udp") {
+    setDirty(true);
     setNetworks((current) => current.includes(network)
       ? current.filter((item) => item !== network)
       : (["tcp", "udp"] as const).filter((item) => item === network || current.includes(item)));
@@ -263,8 +379,8 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   }
 
   return (
-    <Dialog title={initial ? "编辑转发" : "添加转发"} onClose={onClose} busy={busy} wide>
-      <form onSubmit={submit}>
+    <Dialog title={initial ? "编辑转发" : "添加转发"} onClose={onClose} busy={busy} dirty={dirty && !uncertain} wide>
+      <form onSubmit={submit} onChange={() => setDirty(true)}>
         <fieldset className="dialog-body form" disabled={busy || uncertain}>
           <div className="form-grid">
             <Field label="入口服务器">
@@ -282,7 +398,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
             <Segmented
               label="目标类型"
               value={kind}
-              onChange={setKind}
+              onChange={(next) => { setDirty(true); setKind(next); }}
               options={[
                 ...(data.nodes.length ? [{ value: "node" as const, label: "协议节点" }] : []),
                 { value: "server" as const, label: "服务器端口" },
@@ -333,7 +449,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
             </div>
             <div className="field">
               <span className="field-label">引擎</span>
-              <Segmented label="转发引擎" value={engine} onChange={setEngine} options={[{ value: "realm", label: "Realm" }, { value: "sing-box", label: "sing-box" }]} />
+              <Segmented label="转发引擎" value={engine} onChange={(next) => { setDirty(true); setEngine(next); }} options={[{ value: "realm", label: "Realm" }, { value: "sing-box", label: "sing-box" }]} />
               <span className="field-hint">{engine === "realm" ? "独立进程；默认构建不支持 TCP 半关闭。" : "与本机节点共用进程；应用时现有连接可能短暂中断。"}</span>
             </div>
           </div>
@@ -348,8 +464,9 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
           )}
           <ErrorText>{error}</ErrorText>
         </fieldset>
+        <DialogGuard />
         <div className="dialog-footer">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>{uncertain ? "关闭" : "取消"}</button>
+          <DialogCancelButton disabled={busy}>{uncertain ? "关闭" : "取消"}</DialogCancelButton>
           {!uncertain && (
             <button type="submit" className="btn btn-primary" disabled={busy || !ingress}>
               {busy && <Spinner size={15} />}

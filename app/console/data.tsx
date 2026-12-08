@@ -36,12 +36,14 @@ export function useConsole() {
   const [errors, setErrors] = useState<ResourceErrors>({});
   const [lastSuccess, setLastSuccess] = useState<Partial<Record<Resource, number>>>({});
   const [session, setSession] = useState<Session>("checking");
+  const [expired, setExpired] = useState(false);
   const [info, setInfo] = useState<ApiSession | null>(null);
   const [connectionError, setConnectionError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   // fetchedAt is the reference clock for freshness checks; syncedAt marks the last complete read.
   const [fetchedAt, setFetchedAt] = useState(0);
   const [syncedAt, setSyncedAt] = useState(0);
+  const sessionRef = useRef<Session>("checking");
   const inflight = useRef<AbortController | null>(null);
   // Orders not yet confirmed by the panel win over a refresh that read the previous one.
   const pendingOrder = useRef<Partial<Record<Sortable, string[]>>>({});
@@ -63,6 +65,10 @@ export function useConsole() {
     if (controller.signal.aborted) return false;
     setRefreshing(false);
     if (results.some((result) => result.status === "rejected" && result.reason instanceof ApiError && result.reason.status === 401)) {
+      if (sessionRef.current === "ready") {
+        setExpired(true);
+        return false;
+      }
       clear();
       setSession("login");
       return false;
@@ -132,7 +138,20 @@ export function useConsole() {
   }, [connect]);
 
   useEffect(() => {
-    if (session !== "ready") return;
+    sessionRef.current = session;
+  }, [session]);
+
+  useEffect(() => {
+    api.onUnauthorized = () => {
+      if (sessionRef.current === "ready") setExpired(true);
+    };
+    return () => {
+      api.onUnauthorized = undefined;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (session !== "ready" || expired) return;
     const refreshVisible = () => {
       if (document.visibilityState === "visible") void refresh();
     };
@@ -142,19 +161,35 @@ export function useConsole() {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [refresh, session]);
+  }, [expired, refresh, session]);
 
   async function login(token: string, code = "") {
     setInfo(await api.login(token, code));
+    setExpired(false);
     if (await refresh()) setSession("ready");
   }
 
-  async function logout() {
-    await api.logout();
+  async function relogin(token: string, code = "") {
+    setInfo(await api.login(token, code));
+    setExpired(false);
+    await refresh();
+  }
+
+  function exitToLogin() {
     inflight.current?.abort();
     clear();
     setInfo(null);
+    setExpired(false);
     setSession("login");
+  }
+
+  async function logout() {
+    try {
+      await api.logout();
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) throw error;
+    }
+    exitToLogin();
   }
 
   // Reads the session again after a security setting changed.
@@ -162,7 +197,7 @@ export function useConsole() {
     setInfo(await api.session());
   }
 
-  return { data, errors, lastSuccess, session, info, connectionError, refreshing, fetchedAt, syncedAt, refresh, reorder, connect, login, logout, reloadSession };
+  return { data, errors, lastSuccess, session, expired, info, connectionError, refreshing, fetchedAt, syncedAt, refresh, reorder, connect, login, relogin, exitToLogin, logout, reloadSession };
 }
 
 export type ConsoleControl = ReturnType<typeof useConsole>;
