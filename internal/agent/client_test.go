@@ -139,3 +139,144 @@ func TestStatusReportCarriesRuntimeObservation(t *testing.T) {
 		t.Fatalf("status body = %#v", received)
 	}
 }
+
+func TestPostJSONSendsAuthenticatedJSONAndChecksExpectedStatus(t *testing.T) {
+	t.Parallel()
+	token := strings.Repeat("b", 32)
+	cases := []struct {
+		name           string
+		path           string
+		expectedStatus int
+		payload        map[string]any
+	}{
+		{
+			name:           "no content",
+			path:           "/api/v1/agent/status",
+			expectedStatus: http.StatusNoContent,
+			payload:        map[string]any{"agent_version": "dev"},
+		},
+		{
+			name:           "ok",
+			path:           "/api/v1/agent/discovered-nodes",
+			expectedStatus: http.StatusOK,
+			payload:        map[string]any{"items": []any{}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var gotMethod, gotPath, gotContentType, gotAuth, gotServerID, gotUserAgent string
+			var gotBody map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod = r.Method
+				gotPath = r.URL.Path
+				gotContentType = r.Header.Get("Content-Type")
+				gotAuth = r.Header.Get("Authorization")
+				gotServerID = r.Header.Get("X-Portolan-Server-ID")
+				gotUserAgent = r.Header.Get("User-Agent")
+				if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(tc.expectedStatus)
+			}))
+			defer server.Close()
+
+			client, err := New(Config{
+				PanelURL: server.URL, ServerID: "srv_post", AgentToken: token,
+				RuntimeRoot: t.TempDir(), AllowInsecureHTTP: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.postJSON(context.Background(), tc.path, tc.payload, tc.expectedStatus); err != nil {
+				t.Fatalf("postJSON returned error: %v", err)
+			}
+			if gotMethod != http.MethodPost {
+				t.Fatalf("method = %q, want %q", gotMethod, http.MethodPost)
+			}
+			if gotPath != tc.path {
+				t.Fatalf("path = %q, want %q", gotPath, tc.path)
+			}
+			if gotContentType != "application/json" {
+				t.Fatalf("Content-Type = %q, want %q", gotContentType, "application/json")
+			}
+			if gotAuth != "Bearer "+token {
+				t.Fatalf("Authorization = %q, want %q", gotAuth, "Bearer "+token)
+			}
+			if gotServerID != "srv_post" {
+				t.Fatalf("X-Portolan-Server-ID = %q, want %q", gotServerID, "srv_post")
+			}
+			if !strings.HasPrefix(gotUserAgent, "portolan-agent/") {
+				t.Fatalf("User-Agent = %q, want portolan-agent/ prefix", gotUserAgent)
+			}
+			if !reflect.DeepEqual(gotBody, tc.payload) {
+				t.Fatalf("body = %#v, want %#v", gotBody, tc.payload)
+			}
+		})
+	}
+}
+
+func TestPostJSONPropagatesPanelErrorOnStatusMismatch(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "job already completed"})
+	}))
+	defer server.Close()
+
+	client, err := New(Config{
+		PanelURL: server.URL, ServerID: "srv_err", AgentToken: strings.Repeat("c", 32),
+		RuntimeRoot: t.TempDir(), AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = client.postJSON(context.Background(), "/api/v1/agent/jobs/job-1/complete", map[string]any{"success": true}, http.StatusNoContent)
+	if err == nil {
+		t.Fatal("expected error on status mismatch, got nil")
+	}
+	var panelErr *panelError
+	if !errors.As(err, &panelErr) {
+		t.Fatalf("error type = %T (%v), want *panelError", err, err)
+	}
+	if panelErr.Status != http.StatusConflict {
+		t.Fatalf("panelError.Status = %d, want %d", panelErr.Status, http.StatusConflict)
+	}
+	if !strings.Contains(panelErr.Error(), "job already completed") {
+		t.Fatalf("panelError.Error() = %q, want message containing %q", panelErr.Error(), "job already completed")
+	}
+}
+
+func TestPostJSONReturnsMarshalErrorWithoutSendingRequest(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client, err := New(Config{
+		PanelURL: server.URL, ServerID: "srv_marshal", AgentToken: strings.Repeat("d", 32),
+		RuntimeRoot: t.TempDir(), AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = client.postJSON(context.Background(), "/api/v1/agent/forward-probes", map[string]any{"bad": make(chan int)}, http.StatusNoContent)
+	if err == nil {
+		t.Fatal("expected marshal error, got nil")
+	}
+	var unsupported *json.UnsupportedTypeError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("error = %T (%v), want *json.UnsupportedTypeError", err, err)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("server received %d requests, want 0", got)
+	}
+}

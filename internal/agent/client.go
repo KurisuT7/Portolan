@@ -478,24 +478,7 @@ func (c *Client) reportStatus(ctx context.Context) error {
 		return err
 	}
 	status.AgentVersion = buildinfo.Version
-	body, err := json.Marshal(status)
-	if err != nil {
-		return err
-	}
-	request, err := c.request(ctx, http.MethodPost, "/api/v1/agent/status", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := c.http.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		return responseError(response)
-	}
-	return nil
+	return c.postJSON(ctx, "/api/v1/agent/status", status, http.StatusNoContent)
 }
 
 func (c *Client) applyOptions() applyconfig.Options {
@@ -526,24 +509,7 @@ func (c *Client) reportTraffic(ctx context.Context) error {
 	c.discoveredMu.Lock()
 	ports = append(ports, c.discoveredPorts...)
 	c.discoveredMu.Unlock()
-	body, err := json.Marshal(c.traffic.Report(ctx, ports))
-	if err != nil {
-		return err
-	}
-	request, err := c.request(ctx, http.MethodPost, "/api/v1/agent/traffic", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := c.http.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		return responseError(response)
-	}
-	return nil
+	return c.postJSON(ctx, "/api/v1/agent/traffic", c.traffic.Report(ctx, ports), http.StatusNoContent)
 }
 
 func (c *Client) runProbeLoop(ctx context.Context) error {
@@ -585,24 +551,7 @@ func (c *Client) discoverAndReport(ctx context.Context) error {
 	c.discoveredMu.Lock()
 	c.discoveredPorts = ports
 	c.discoveredMu.Unlock()
-	body, err := json.Marshal(map[string]any{"items": report.Items})
-	if err != nil {
-		return err
-	}
-	request, err := c.request(ctx, http.MethodPost, "/api/v1/agent/discovered-nodes", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := c.http.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return responseError(response)
-	}
-	return nil
+	return c.postJSON(ctx, "/api/v1/agent/discovered-nodes", map[string]any{"items": report.Items}, http.StatusOK)
 }
 
 func (c *Client) probeAndReport(ctx context.Context) error {
@@ -675,21 +624,7 @@ func (c *Client) rememberForwards(forwards []model.Forward) {
 }
 
 func (c *Client) reportProbes(ctx context.Context, results []model.ForwardProbe) error {
-	body, _ := json.Marshal(map[string]any{"items": results})
-	report, err := c.request(ctx, http.MethodPost, "/api/v1/agent/forward-probes", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	report.Header.Set("Content-Type", "application/json")
-	reportResponse, err := c.http.Do(report)
-	if err != nil {
-		return err
-	}
-	defer reportResponse.Body.Close()
-	if reportResponse.StatusCode != http.StatusNoContent {
-		return responseError(reportResponse)
-	}
-	return nil
+	return c.postJSON(ctx, "/api/v1/agent/forward-probes", map[string]any{"items": results}, http.StatusNoContent)
 }
 
 func (c *Client) runImmediateProbe(ctx context.Context, forwardID string) (model.ForwardProbe, error) {
@@ -1075,8 +1010,15 @@ func (c *Client) applyJob(ctx context.Context, job agentproto.Job) (string, erro
 }
 
 func (c *Client) completeJob(ctx context.Context, jobID string, success bool, result string) error {
-	body, _ := json.Marshal(map[string]any{"success": success, "result": result})
-	request, err := c.request(ctx, http.MethodPost, "/api/v1/agent/jobs/"+url.PathEscape(jobID)+"/complete", bytes.NewReader(body))
+	return c.postJSON(ctx, "/api/v1/agent/jobs/"+url.PathEscape(jobID)+"/complete", map[string]any{"success": success, "result": result}, http.StatusNoContent)
+}
+
+func (c *Client) postJSON(ctx context.Context, path string, payload any, expectedStatus int) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	request, err := c.request(ctx, http.MethodPost, path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -1086,7 +1028,7 @@ func (c *Client) completeJob(ctx context.Context, jobID string, success bool, re
 		return err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
+	if response.StatusCode != expectedStatus {
 		return responseError(response)
 	}
 	return nil
