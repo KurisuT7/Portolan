@@ -19,6 +19,7 @@ update_units="portolan-panel-update.service portolan-panel-update.path"
 # keeps its status in a root-owned directory the panel can only read.
 request_file=$state_dir/update-request
 status_dir=/var/lib/portolan-panel-update
+backup_dir=$status_dir/backups
 
 public_url=""
 version=""
@@ -93,6 +94,7 @@ write_status() {
 # function, which the shell has read completely before the upgrade replaces
 # this file.
 apply_update_request() {
+  [ -d "$state_dir" ] && [ ! -L "$state_dir" ] || exit 0
   [ -f "$request_file" ] && [ ! -L "$request_file" ] || exit 0
   target=$(head -c 32 "$request_file" | head -n 1)
   current=$("$prefix/portolan-panel" version 2>/dev/null || true)
@@ -226,6 +228,22 @@ fi
 listen=$(sed -n 's/^PORTOLAN_LISTEN=//p' "$env_file" | tail -n 1)
 listen=${listen:-127.0.0.1:8088}
 
+backup_state_file() {
+  src=$1
+  dst=$2
+  if [ -L "$src" ]; then
+    die "refusing to back up symlink: $src"
+  fi
+  [ -f "$src" ] || die "refusing to back up non-regular file: $src"
+  cp -P -p -- "$src" "$dst"
+  if [ -L "$dst" ] || [ ! -f "$dst" ]; then
+    rm -f -- "$dst"
+    die "refusing to keep non-regular backup copied from $src"
+  fi
+  chown root:root -- "$dst"
+  chmod 0600 -- "$dst"
+}
+
 # An upgrade keeps the previous binaries and a copy of the stopped database so
 # a failed start can be undone.
 previous=""
@@ -236,11 +254,23 @@ if [ -x "$prefix/portolan-panel" ]; then
   rm -rf -- "$previous"
   cp -a "$prefix" "$previous"
   [ ! -f "$unit" ] || cp -p "$unit" "$previous/portolan-panel.service.installed"
-  if [ -f "$state_dir/portolan.db" ]; then
-    backup="$state_dir/backups/portolan-$(date -u +%Y%m%dT%H%M%SZ).db"
-    install -d -o portolan-panel -g portolan-panel -m 0700 "$state_dir/backups"
-    cp -p "$state_dir/portolan.db" "$backup"
-    [ ! -f "$state_dir/portolan.db-wal" ] || cp -p "$state_dir/portolan.db-wal" "$backup-wal"
+  if [ -L "$state_dir" ]; then
+    die "refusing to use symlinked state directory: $state_dir"
+  fi
+  if [ -d "$state_dir" ]; then
+    if [ -L "$state_dir/portolan.db" ] || [ -e "$state_dir/portolan.db" ]; then
+      [ ! -L "$status_dir" ] || die "refusing to use symlinked status directory: $status_dir"
+      [ ! -L "$backup_dir" ] || die "refusing to use symlinked backup directory: $backup_dir"
+      install -d -o root -g root -m 0755 "$status_dir"
+      install -d -o root -g root -m 0700 "$backup_dir"
+      backup="$backup_dir/portolan-$(date -u +%Y%m%dT%H%M%SZ).db"
+      backup_state_file "$state_dir/portolan.db" "$backup"
+      if [ -L "$state_dir/portolan.db-wal" ] || [ -e "$state_dir/portolan.db-wal" ]; then
+        backup_state_file "$state_dir/portolan.db-wal" "$backup-wal"
+      fi
+    elif [ -L "$state_dir/portolan.db-wal" ]; then
+      die "refusing to back up symlink: $state_dir/portolan.db-wal"
+    fi
   fi
 fi
 
@@ -279,8 +309,11 @@ if [ "$healthy" != true ]; then
       systemctl daemon-reload
     fi
     if [ -n "$backup" ]; then
+      if [ ! -d "$state_dir" ] || [ -L "$state_dir" ]; then
+        die "refusing to restore database into invalid state directory: $state_dir"
+      fi
+      rm -f -- "$state_dir/portolan.db" "$state_dir/portolan.db-wal" "$state_dir/portolan.db-shm"
       install -o portolan-panel -g portolan-panel -m 0600 "$backup" "$state_dir/portolan.db"
-      rm -f "$state_dir/portolan.db-wal" "$state_dir/portolan.db-shm"
       [ ! -f "$backup-wal" ] || install -o portolan-panel -g portolan-panel -m 0600 "$backup-wal" "$state_dir/portolan.db-wal"
     fi
     systemctl restart portolan-panel.service || true
