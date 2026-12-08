@@ -43,8 +43,8 @@ export function useConsole() {
   // fetchedAt is the reference clock for freshness checks; syncedAt marks the last complete read.
   const [fetchedAt, setFetchedAt] = useState(0);
   const [syncedAt, setSyncedAt] = useState(0);
+  const sessionRef = useRef<Session>("checking");
   const inflight = useRef<AbortController | null>(null);
-  const sessionRef = useRef<Session>(session);
   // Orders not yet confirmed by the panel win over a refresh that read the previous one.
   const pendingOrder = useRef<Partial<Record<Sortable, string[]>>>({});
   const saving = useRef<Promise<unknown>>(Promise.resolve());
@@ -184,8 +184,8 @@ export function useConsole() {
     }
     inflight.current?.abort();
     clear();
-    setExpired(false);
     setInfo(null);
+    setExpired(false);
     setSession("login");
   }
 
