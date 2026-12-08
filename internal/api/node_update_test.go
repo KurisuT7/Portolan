@@ -143,6 +143,119 @@ func TestNodeUpdateKeepsCredentialsUnlessRotated(t *testing.T) {
 			if recorder := call(http.MethodPut, "/api/v1/nodes/"+node.ID, settings("aes-256-gcm", false)); recorder.Code != http.StatusConflict {
 				t.Fatalf("discovered node was edited: %d %s", recorder.Code, recorder.Body.String())
 			}
+			if recorder := call(http.MethodPatch, "/api/v1/nodes/"+node.ID, map[string]any{"enabled": false}); recorder.Code != http.StatusConflict {
+				t.Fatalf("discovered node was paused: %d %s", recorder.Code, recorder.Body.String())
+			}
 		}
+	}
+}
+
+func TestPatchNodeEnabledAndPutBackwardCompatibility(t *testing.T) {
+	t.Parallel()
+	server := newTestServer(t)
+	ctx := context.Background()
+	entry, _, err := server.store.CreateServer(ctx, model.Server{Name: "Entry", Address: "203.0.113.31"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, csrf := adminSession(t, server)
+	call := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var data []byte
+		if body != nil {
+			data, _ = json.Marshal(body)
+		}
+		recorder := httptest.NewRecorder()
+		server.Handler().ServeHTTP(recorder, authenticatedRequest(method, path, data, cookie, csrf))
+		return recorder
+	}
+
+	recorder := call(http.MethodPost, "/api/v1/nodes", map[string]any{
+		"server_id": entry.ID, "name": "SS", "protocol": model.ProtocolShadowsocks, "listen_port": 24400,
+		"shadowsocks": map[string]any{"method": "aes-256-gcm"},
+	})
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create returned %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	original, err := server.store.GetNode(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unauthenticated and missing-CSRF PATCH requests are rejected.
+	unauthReq := httptest.NewRequest(http.MethodPatch, "/api/v1/nodes/"+created.ID, strings.NewReader(`{"enabled":false}`))
+	unauthRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without session, got %d", unauthRec.Code)
+	}
+	noCSRFRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(noCSRFRec, authenticatedRequest(http.MethodPatch, "/api/v1/nodes/"+created.ID, []byte(`{"enabled":false}`), cookie, ""))
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without CSRF, got %d", noCSRFRec.Code)
+	}
+
+	// Missing enabled field returns 400.
+	if rec := call(http.MethodPatch, "/api/v1/nodes/"+created.ID, map[string]any{}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when enabled is omitted, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Pause via PATCH updates state, returns updated_at, and leaks no credentials.
+	rec := call(http.MethodPatch, "/api/v1/nodes/"+created.ID, map[string]any{"enabled": false})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch pause returned %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), original.SS.Password) {
+		t.Fatalf("patch response leaked credentials: %s", rec.Body.String())
+	}
+	var patched struct {
+		ID        string `json:"id"`
+		Enabled   bool   `json:"enabled"`
+		UpdatedAt string `json:"updated_at"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &patched); err != nil || patched.ID != created.ID || patched.Enabled || patched.UpdatedAt == "" {
+		t.Fatalf("unexpected patch response: %s", rec.Body.String())
+	}
+
+	// GET /api/v1/nodes/{id} exposes enabled=false.
+	getRec := call(http.MethodGet, "/api/v1/nodes/"+created.ID, nil)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get returned %d: %s", getRec.Code, getRec.Body.String())
+	}
+	var view struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &view); err != nil || view.Enabled {
+		t.Fatalf("expected GET enabled=false, got: %s", getRec.Body.String())
+	}
+
+	// PUT without enabled preserves enabled=false (backward compatibility).
+	putOmitted := call(http.MethodPut, "/api/v1/nodes/"+created.ID, map[string]any{
+		"name": "SS Renamed", "listen_port": 24400, "shadowsocks": map[string]any{"method": "aes-256-gcm"},
+	})
+	if putOmitted.Code != http.StatusOK {
+		t.Fatalf("put without enabled returned %d: %s", putOmitted.Code, putOmitted.Body.String())
+	}
+	afterOmitted, err := server.store.GetNode(ctx, created.ID)
+	if err != nil || afterOmitted.Enabled || afterOmitted.SS.Password != original.SS.Password {
+		t.Fatalf("put without enabled changed enabled or password: %#v %v", afterOmitted, err)
+	}
+
+	// PUT with enabled=true resumes the node.
+	putEnabled := call(http.MethodPut, "/api/v1/nodes/"+created.ID, map[string]any{
+		"name": "SS Renamed", "listen_port": 24400, "enabled": true, "shadowsocks": map[string]any{"method": "aes-256-gcm"},
+	})
+	if putEnabled.Code != http.StatusOK {
+		t.Fatalf("put with enabled=true returned %d: %s", putEnabled.Code, putEnabled.Body.String())
+	}
+	afterEnabled, err := server.store.GetNode(ctx, created.ID)
+	if err != nil || !afterEnabled.Enabled || afterEnabled.SS.Password != original.SS.Password {
+		t.Fatalf("put with enabled=true did not resume node: %#v %v", afterEnabled, err)
 	}
 }

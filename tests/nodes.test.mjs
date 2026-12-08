@@ -7,6 +7,7 @@ import {
   clientFormats,
   createNodeDraft,
   defaultNodeName,
+  formatNodeOption,
   nextDraftProtocol,
   nodeFormValues,
   validateNodeDrafts,
@@ -19,6 +20,7 @@ test("a new node starts from the defaults", () => {
   assert.equal(values.flow, "xtls-rprx-vision");
   assert.equal(values.snellMode, "default");
   assert.equal(values.shadowTLS, false);
+  assert.equal(values.enabled, true);
 });
 
 test("editing starts from the stored settings", () => {
@@ -59,6 +61,12 @@ test("editing starts from the stored settings", () => {
   });
   assert.equal(plain.method, "none");
   assert.equal(plain.allowUnsafe, true);
+
+  const paused = nodeFormValues({
+    id: "node-e", server_id: "srv-a", protocol: "shadowsocks", enabled: false, managed: true, name: "Paused", listen_port: 24005,
+    shadowsocks: { method: "aes-256-gcm", allow_insecure: false },
+  });
+  assert.equal(paused.enabled, false);
 });
 
 test("client exports list the share link before the Surge line", () => {
@@ -138,4 +146,14 @@ test("batchClientExports keeps links and Surge lines separated and skips singlet
     { format: "link", label: "复制全部链接（2）", value: `${reality.uri}\n${ss.uri}`, count: 2 },
     { format: "surge", label: "复制全部 Surge 配置（2）", value: `${ss.surge_line}\n${snell.surge_line}`, count: 2 },
   ]);
+});
+
+test("formatNodeOption marks paused nodes clearly for forward target selection", () => {
+  const active = {
+    id: "n1", server_id: "s1", name: "Edge", protocol: "vless-reality",
+    listen_port: 24001, enabled: true, managed: true, profile: "REALITY",
+  };
+  assert.equal(formatNodeOption(active), "托管 · Edge · Reality · :24001");
+  assert.equal(formatNodeOption({ ...active, enabled: false }, 34001), "托管 · Edge · Reality · :34001 · 已暂停");
+  assert.equal(formatNodeOption({ ...active, managed: false, enabled: true }), "外部 · Edge · Reality · :24001");
 });

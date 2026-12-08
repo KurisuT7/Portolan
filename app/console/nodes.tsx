@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, ChevronDown, Link2, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Link2, Pause, Pencil, Play, Plus, Trash2, X } from "lucide-react";
 import { ApiError, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type ClientExport, type SavedNode } from "../lib/api";
 import { displayPort, publicPort, serverHost } from "../lib/endpoints";
 import { regionParts } from "../lib/fleet";
@@ -29,7 +29,7 @@ import { configurationState, serverState, singBoxUnit, unitState } from "../lib/
 import { cycleWord, formatBytes, portsCounted, totalBytes, trafficOf } from "../lib/traffic";
 import { api, errorText, useFleet } from "./data";
 import { navigate } from "./hooks";
-import { CodeBlock, ConfirmDelete, CopyButton, copyText, Dialog, Empty, ErrorText, Field, MenuButton, PageHeader, ProtocolTag, SearchInput, Segmented, Spinner, Status, toast, useCopied } from "./ui";
+import { Badge, CodeBlock, ConfirmDelete, CopyButton, copyText, Dialog, Empty, ErrorText, Field, MenuButton, PageHeader, ProtocolTag, SearchInput, Segmented, Spinner, Status, toast, useCopied } from "./ui";
 
 type Protocol = ApiNode["protocol"];
 const protocols = nodeProtocols;
@@ -58,11 +58,13 @@ export function NodesPage({ server }: { server?: string }) {
     && (protocol === "all" || node.protocol === protocol)
     && `${node.name} ${node.listen_port} ${displayPort(index.servers.get(node.server_id), node.listen_port) ?? ""} ${node.profile}`.toLowerCase().includes(needle));
   const filtered = !!(needle || server || protocol !== "all");
+  const paused = data.nodes.filter((node) => !node.enabled).length;
+  const discovered = data.nodes.filter((node) => !node.managed).length;
   return (
     <>
       <PageHeader
         title="节点"
-        meta={errors.nodes ? "节点数据未更新" : `${data.nodes.length} 个 · ${data.nodes.filter((node) => !node.managed).length} 个由 Agent 发现`}
+        meta={errors.nodes ? "节点数据未更新" : `${data.nodes.length} 个${paused ? ` · ${paused} 个已暂停` : ""} · ${discovered} 个由 Agent 发现`}
         actions={
           <button className="btn btn-primary" disabled={!data.servers.length || !!errors.nodes || !!errors.servers} onClick={() => setCreating(true)}>
             <Plus size={16} />添加节点
@@ -180,8 +182,10 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
   const { data, errors, index, now, refresh } = useFleet();
   const link = useNodeLink();
   const [removing, setRemoving] = useState<ApiNode | null>(null);
+  const [pausing, setPausing] = useState<ApiNode | null>(null);
   const [editing, setEditing] = useState<ApiNodeSettings | null>(null);
   const [opening, setOpening] = useState("");
+  const [toggling, setToggling] = useState("");
   async function edit(node: ApiNode) {
     setOpening(node.id);
     try {
@@ -192,8 +196,28 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
       setOpening("");
     }
   }
+  async function setEnabled(node: ApiNode, enabled: boolean) {
+    setToggling(node.id);
+    try {
+      await api.setNodeEnabled(node.id, enabled);
+      toast(enabled ? `已恢复 ${node.name}` : `已暂停 ${node.name}`);
+      await refresh();
+    } catch (failure) {
+      toast(errorText(failure), "bad");
+    } finally {
+      setToggling("");
+    }
+  }
   const groups = grouped ? groupNodesByServer(nodes, data.servers) : [{ serverId: "", serverName: "", nodes }];
   const dependents = (node: ApiNode) => data.forwards.filter((forward) => forward.target_node_id === node.id).length;
+  const activeDependents = (node: ApiNode) => data.forwards.filter((forward) => forward.target_node_id === node.id && forward.enabled).length;
+  function toggle(node: ApiNode) {
+    if (node.enabled && activeDependents(node) > 0) {
+      setPausing(node);
+      return;
+    }
+    void setEnabled(node, !node.enabled);
+  }
   return (
     <>
       <div className="stack-list">
@@ -215,17 +239,20 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
               <div className="list">
                 {group.nodes.map((node) => {
                   const profile = displayNodeProfile(node.protocol, node.profile);
-                  const core = node.managed ? unitState(index.servers.get(node.server_id), singBoxUnit, now) : null;
+                  const core = node.managed && node.enabled ? unitState(index.servers.get(node.server_id), singBoxUnit, now) : null;
                   const server = trafficOf(index.traffic, "server", node.server_id);
                   const counted = !errors.traffic && portsCounted(server);
                   const traffic = trafficOf(index.traffic, "node", node.id);
                   const port = displayPort(index.servers.get(node.server_id), node.listen_port);
                   return (
-                    <div className="node-row" key={node.id}>
+                    <div className={`node-row${node.enabled ? "" : " is-off"}`} key={node.id}>
                       <ProtocolTag protocol={node.protocol} port={port ?? node.listen_port}
                         title={port != null && port !== node.listen_port ? `本机端口 ${node.listen_port}` : undefined} />
                       <div className="node-name">
-                        <b>{node.name}</b>
+                        <span className="node-name-head">
+                          <b>{node.name}</b>
+                          {!node.enabled && <Badge tone="neutral">已暂停</Badge>}
+                        </span>
                         <span className="sub">
                           {profile || protocolLabels[node.protocol]}
                           {!node.managed && <> · <span title={node.source}>Agent 发现 · 只读</span></>}
@@ -238,6 +265,17 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
                       </span>
                       <div className="node-actions">
                         <NodeLinkButton link={link} node={node} label="复制链接" disabled={!!errors.nodes} />
+                        {node.managed && (
+                          <button
+                            className="icon-btn"
+                            disabled={!!errors.nodes || !!toggling}
+                            aria-label={node.enabled ? `暂停 ${node.name}` : `恢复 ${node.name}`}
+                            title={node.enabled ? "暂停" : "恢复"}
+                            onClick={() => toggle(node)}
+                          >
+                            {toggling === node.id ? <Spinner size={15} /> : node.enabled ? <Pause size={15} /> : <Play size={15} />}
+                          </button>
+                        )}
                         {node.managed && (
                           <button className="icon-btn" disabled={!!errors.nodes || !!opening} aria-label={`编辑 ${node.name}`} title="编辑" onClick={() => void edit(node)}>
                             {opening === node.id ? <Spinner size={15} /> : <Pencil size={15} />}
@@ -259,6 +297,18 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
       </div>
       {link.dialog}
       {editing && <NodeForm initial={editing} onClose={() => setEditing(null)} />}
+      {pausing && (
+        <ConfirmPause
+          name={pausing.name}
+          affectedCount={activeDependents(pausing)}
+          onClose={() => setPausing(null)}
+          onConfirm={async () => {
+            await api.setNodeEnabled(pausing.id, false);
+            toast(`已暂停 ${pausing.name}`);
+            await refresh();
+          }}
+        />
+      )}
       {removing && (
         <ConfirmDelete
           title="删除节点"
@@ -274,6 +324,47 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
         />
       )}
     </>
+  );
+}
+
+function ConfirmPause({ name, affectedCount, onConfirm, onClose }: {
+  name: string;
+  affectedCount: number;
+  onConfirm: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function confirm() {
+    setBusy(true);
+    setError("");
+    try {
+      await onConfirm();
+      onClose();
+    } catch (failure) {
+      setError(errorText(failure));
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog title="暂停节点" onClose={onClose} busy={busy}>
+      <div className="dialog-body">
+        <p>
+          暂停「<strong>{name}</strong>」？
+        </p>
+        <p className="muted">
+          当前有 {affectedCount} 条启用中的转发指向这个节点。暂停后这些转发会暂时无法连到上游，但不会被删除或修改，恢复节点后即可继续使用。
+        </p>
+        <ErrorText>{error}</ErrorText>
+      </div>
+      <div className="dialog-footer">
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={confirm}>
+          {busy && <Spinner size={15} />}
+          暂停
+        </button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -496,7 +587,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
         const draft = drafts[0];
         const finalName = draft.name.trim() || server?.name || protocolLabels[initial.protocol];
         const settings = buildNodeRequest(draft, finalName, initial);
-        const result = await api.updateNode(initial.id, { ...settings, rotate_credentials: rotate });
+        const result = await api.updateNode(initial.id, { ...settings, enabled: draft.enabled, rotate_credentials: rotate });
         setSaved({ ...result, name: finalName, port: Number(draft.port) || initial.listen_port });
       } else {
         const nodesPayload = drafts.map((draft, position) =>
@@ -637,6 +728,10 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
                 editing
                 onChange={(patch) => updateDraft(0, patch)}
               />
+              <label className="check">
+                <input type="checkbox" checked={drafts[0].enabled} onChange={(event) => updateDraft(0, { enabled: event.target.checked })} />
+                启用
+              </label>
               <label className="check">
                 <input type="checkbox" checked={rotate} onChange={(event) => setRotate(event.target.checked)} />
                 重新生成密钥（旧链接失效）

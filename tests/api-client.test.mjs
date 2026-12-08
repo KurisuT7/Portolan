@@ -103,6 +103,11 @@ test("forward edits use PUT, preserve CSRF, and export overrides are encoded", a
   await api.syncServer("entry/1");
   assert.equal(calls[3].url, "/api/v1/servers/entry%2F1/sync");
   assert.equal(calls[3].init.method, "POST");
+  await api.setNodeEnabled("node/1", false);
+  assert.equal(calls[4].url, "/api/v1/nodes/node%2F1");
+  assert.equal(calls[4].init.method, "PATCH");
+  assert.equal(new Headers(calls[4].init.headers).get("X-CSRF-Token"), "test-csrf");
+  assert.deepEqual(JSON.parse(calls[4].init.body), { enabled: false });
 });
 
 test("authentication failures preserve HTTP status for the login gate", async (t) => {

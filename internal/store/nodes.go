@@ -203,7 +203,7 @@ func (s *Store) UpdateNode(ctx context.Context, node model.Node, profile string)
 	if err != nil {
 		return model.Node{}, time.Time{}, err
 	}
-	node.ServerID, node.Enabled, node.CreatedAt = serverID, previous.Enabled, previous.CreatedAt
+	node.ServerID, node.CreatedAt = serverID, previous.CreatedAt
 	node.Managed, node.Source, node.LastSeenAt = true, "", previous.LastSeenAt
 	if node.ListenPort == 0 {
 		port, err := availablePortFrom(ctx, tx, server, "")
@@ -242,8 +242,8 @@ func (s *Store) UpdateNode(ctx context.Context, node model.Node, profile string)
 	if err != nil {
 		return model.Node{}, time.Time{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET name=?,listen_port=?,profile=?,sealed_spec=? WHERE id=?`,
-		node.Name, node.ListenPort, profile, sealed, node.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET name=?,listen_port=?,enabled=?,profile=?,sealed_spec=? WHERE id=?`,
+		node.Name, node.ListenPort, node.Enabled, profile, sealed, node.ID); err != nil {
 		return model.Node{}, time.Time{}, err
 	}
 	updatedAt := time.Now().UTC()
@@ -259,6 +259,55 @@ func (s *Store) UpdateNode(ctx context.Context, node model.Node, profile string)
 		ingress = append(ingress, serverID)
 	}
 	return node, updatedAt, s.commitAndNotify(tx, ingress)
+}
+
+// SetNodeEnabled pauses or resumes a managed node, updating both the enabled
+// column and sealed_spec in one transaction. When the state does not change,
+// no sync job is queued and the returned time is zero.
+func (s *Store) SetNodeEnabled(ctx context.Context, nodeID string, enabled bool) (model.Node, time.Time, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Node{}, time.Time{}, err
+	}
+	defer tx.Rollback()
+	var serverID, sealed string
+	var managed, currentEnabled bool
+	if err := tx.QueryRowContext(ctx, `SELECT server_id,managed,enabled,sealed_spec FROM nodes WHERE id=?`, nodeID).
+		Scan(&serverID, &managed, &currentEnabled, &sealed); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Node{}, time.Time{}, ErrNotFound
+		}
+		return model.Node{}, time.Time{}, err
+	}
+	if !managed {
+		return model.Node{}, time.Time{}, ErrReadOnly
+	}
+	previous, err := s.openNode(nodeID, sealed)
+	if err != nil {
+		return model.Node{}, time.Time{}, err
+	}
+	if previous.Enabled == enabled && currentEnabled == enabled {
+		return previous, time.Time{}, tx.Commit()
+	}
+	node := previous
+	node.Enabled = enabled
+	data, err := json.Marshal(node)
+	if err != nil {
+		return model.Node{}, time.Time{}, err
+	}
+	sealed, err = s.vault.Seal(data, "node:"+node.ID)
+	if err != nil {
+		return model.Node{}, time.Time{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET enabled=?,sealed_spec=? WHERE id=?`,
+		node.Enabled, sealed, node.ID); err != nil {
+		return model.Node{}, time.Time{}, err
+	}
+	updatedAt := time.Now().UTC()
+	if err := s.commitSync(ctx, tx, serverID); err != nil {
+		return model.Node{}, time.Time{}, err
+	}
+	return node, updatedAt, nil
 }
 
 func (s *Store) ListNodes(ctx context.Context) ([]NodeSummary, error) {

@@ -153,6 +153,9 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	node := previous
 	node.Name, node.ListenPort = request.Name, request.ListenPort
+	if request.Enabled != nil {
+		node.Enabled = *request.Enabled
+	}
 	kept := &previous
 	if request.RotateCredentials {
 		kept = nil
@@ -171,6 +174,31 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.internalError(w, err)
 		return
+	}
+	if !updatedAt.IsZero() {
+		result["updated_at"] = updatedAt
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) patchNode(w http.ResponseWriter, r *http.Request) {
+	var request patchNodeRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if request.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	updated, updatedAt, err := s.store.SetNodeEnabled(r.Context(), r.PathValue("id"), *request.Enabled)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	result := map[string]any{
+		"id":      updated.ID,
+		"enabled": updated.Enabled,
 	}
 	if !updatedAt.IsZero() {
 		result["updated_at"] = updatedAt
@@ -406,8 +434,13 @@ type createNodeItem struct {
 	nodeSettings
 }
 
+type patchNodeRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
 type updateNodeRequest struct {
 	nodeSettings
+	Enabled *bool `json:"enabled,omitempty"`
 	// RotateCredentials replaces every key, so existing client links stop working.
 	RotateCredentials bool `json:"rotate_credentials"`
 }
@@ -416,12 +449,13 @@ type nodeView struct {
 	ID       string         `json:"id"`
 	ServerID string         `json:"server_id"`
 	Protocol model.Protocol `json:"protocol"`
+	Enabled  bool           `json:"enabled"`
 	Managed  bool           `json:"managed"`
 	nodeSettings
 }
 
 func viewNode(node model.Node) nodeView {
-	view := nodeView{ID: node.ID, ServerID: node.ServerID, Protocol: node.Protocol, Managed: node.Managed}
+	view := nodeView{ID: node.ID, ServerID: node.ServerID, Protocol: node.Protocol, Enabled: node.Enabled, Managed: node.Managed}
 	view.Name, view.ListenPort = node.Name, node.ListenPort
 	if spec := node.Reality; spec != nil {
 		view.Reality = realitySettings{Flow: spec.Flow, HandshakeServer: spec.HandshakeServer, HandshakePort: spec.HandshakePort,

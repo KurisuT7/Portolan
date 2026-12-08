@@ -48,6 +48,7 @@ export type ApiNodeSettings = {
   id: string;
   server_id: string;
   protocol: ApiNode["protocol"];
+  enabled: boolean;
   managed: boolean;
   name: string;
   listen_port: number;
@@ -441,6 +442,13 @@ export class PortolanApi {
     return this.request<SavedNode>(`/api/v1/nodes/${encodeURIComponent(id)}`, {
       method: "PUT", body: JSON.stringify(payload),
     });
+  }
+
+  async setNodeEnabled(id: string, enabled: boolean) {
+    return this.request<{ id: string; enabled: boolean; updated_at?: string }>(
+      `/api/v1/nodes/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: JSON.stringify({ enabled }) },
+    );
   }
 
   async createServer(payload: Record<string, unknown>) {

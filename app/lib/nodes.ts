@@ -63,6 +63,7 @@ export function nodeFormValues(settings?: ApiNodeSettings) {
   const { reality, shadowsocks, snell, shadow_tls: shadowTLS } = settings ?? {};
   return {
     protocol: settings?.protocol ?? "vless-reality",
+    enabled: settings?.enabled ?? true,
     name: settings?.name ?? "",
     port: settings ? String(settings.listen_port) : "",
     handshake: reality?.handshake_server ?? "aws.amazon.com",
@@ -264,6 +265,7 @@ export function formatNodeOption(node: ApiNode, port = node.listen_port) {
     node.name,
     protocolLabels[node.protocol],
     `:${port}`,
+    ...(!node.enabled ? ["已暂停"] : []),
   ].join(" · ");
 }
 

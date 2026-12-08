@@ -66,3 +66,44 @@ func TestApplyRejectsDuplicatePortsBeforeWriting(t *testing.T) {
 		t.Fatalf("expected duplicate port error, got %v", err)
 	}
 }
+
+func TestApplyOmitsDisabledNodesFromConfigAndListeners(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(t.TempDir(), "runtime")
+	payload := agentproto.SyncPayload{
+		Revision: 9,
+		Nodes: []model.Node{{
+			ID: "node_paused", ServerID: "srv", Name: "paused ss", Protocol: model.ProtocolShadowsocks, ListenPort: 20009, Enabled: false,
+			SS: &model.SSSpec{Method: "aes-256-gcm", Password: "a-long-random-password"},
+		}},
+	}
+	options := Options{
+		RuntimeRoot: root, SingBoxBinary: "sing-box", SingBoxService: "portolan-sing-box.service",
+		RealmServicePrefix: "portolan-realm@", SkipServiceActions: true,
+		RunCommand: func(context.Context, string, ...string) (string, error) { return "", nil },
+	}
+	if _, err := Apply(context.Background(), payload, options); err != nil {
+		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "privilege")) {
+			t.Skipf("symlink creation is unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	current, err := filepath.EvalSymlinks(filepath.Join(root, "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(current, "sing-box", "conf.d", "10-node-node_paused.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disabled node fragment should not be written: %v", err)
+	}
+	configs, err := serviceConfigs(options, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := configs[options.SingBoxService]; ok {
+		t.Fatalf("sing-box service should not be active when only disabled nodes exist: %v", configs)
+	}
+	listeners := expectedListeners(options, payload)
+	if len(listeners[options.SingBoxService]) != 0 {
+		t.Fatalf("disabled node should not appear in expectedListeners: %#v", listeners)
+	}
+}

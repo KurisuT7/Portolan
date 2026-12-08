@@ -133,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/nodes/batch", s.withAdmin(s.createNodes))
 	mux.HandleFunc("GET /api/v1/nodes/{id}", s.withAdmin(s.getNode))
 	mux.HandleFunc("PUT /api/v1/nodes/{id}", s.withAdmin(s.updateNode))
+	mux.HandleFunc("PATCH /api/v1/nodes/{id}", s.withAdmin(s.patchNode))
 	mux.HandleFunc("DELETE /api/v1/nodes/{id}", s.withAdmin(s.deleteNode))
 	mux.HandleFunc("GET /api/v1/nodes/{id}/export", s.withAdmin(s.exportNode))
 	mux.HandleFunc("GET /api/v1/forwards", s.withAdmin(s.listForwards))
