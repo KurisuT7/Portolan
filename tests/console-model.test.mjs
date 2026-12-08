@@ -3,7 +3,7 @@ import test from "node:test";
 import { attentionItems, buildIndex, fleetSummary, forwardTarget, regionParts, routeState, targetsServer } from "../app/lib/fleet.ts";
 import { parseTime, relativeTime } from "../app/lib/format.ts";
 import { chartScale, latencyRuns, probeState } from "../app/lib/quality.ts";
-import { parseRoute, routeHref } from "../app/lib/routing.ts";
+import { parseRoute, routeHref, routeTitle } from "../app/lib/routing.ts";
 import { configurationState, forwardUnit, realmForwardId, singBoxUnit, stoppedUnits, unitState } from "../app/lib/status.ts";
 import { coreSummary, coresReady, serverCoreState } from "../app/lib/cores.ts";
 import { agentUpdateState, agentUpdateSummary, olderRelease } from "../app/lib/agent.ts";
@@ -27,6 +27,28 @@ test("routes round-trip and accept legacy hashes", () => {
   assert.deepEqual(parseRoute("#servers?server=a"), { page: "servers" });
   assert.deepEqual(parseRoute("#/servers/%E0"), { page: "overview" });
   assert.deepEqual(parseRoute(""), { page: "overview" });
+});
+
+test("routeTitle formats every route and missing-entity fallback", () => {
+  const index = buildIndex({
+    servers: [{ id: "srv-1", name: "东京入口", address: "203.0.113.1", agent_status: "online", egress_ipv4: true, egress_ipv6: false }],
+    nodes: [],
+    forwards: [{ id: "fwd-1", ingress_server_id: "srv-1", name: "香港专线", listen_port: 1000, networks: ["tcp"], target_host: "203.0.113.2", target_port: 443, engine: "sing-box", enabled: true }],
+    probes: [],
+    config: [],
+    cores: noCores,
+    traffic: noTraffic,
+  });
+  assert.equal(routeTitle({ page: "overview" }, index), "总览 · Portolan");
+  assert.equal(routeTitle({ page: "servers" }, index), "服务器 · Portolan");
+  assert.equal(routeTitle({ page: "server", id: "srv-1" }, index), "东京入口 · 服务器 · Portolan");
+  assert.equal(routeTitle({ page: "server", id: "missing" }, index), "服务器不存在 · Portolan");
+  assert.equal(routeTitle({ page: "nodes" }, index), "节点 · Portolan");
+  assert.equal(routeTitle({ page: "nodes", server: "srv-1" }, index), "节点 · Portolan");
+  assert.equal(routeTitle({ page: "forwards" }, index), "转发 · Portolan");
+  assert.equal(routeTitle({ page: "forwards", server: "srv-1" }, index), "转发 · Portolan");
+  assert.equal(routeTitle({ page: "forward", id: "fwd-1" }, index), "香港专线 · 转发 · Portolan");
+  assert.equal(routeTitle({ page: "forward", id: "missing" }, index), "转发不存在 · Portolan");
 });
 
 test("relative times ignore Go zero values", () => {

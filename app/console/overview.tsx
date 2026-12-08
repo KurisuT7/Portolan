@@ -20,6 +20,7 @@ export function OverviewPage() {
   const trafficParts = traffic ? byteParts(traffic.rx + traffic.tx) : null;
   return (
     <>
+      <h1 className="sr-only">总览</h1>
       <div className="overview-top">
         <section className={`hero tone-${tone}`}>
           <span className="hero-state">

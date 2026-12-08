@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CircleAlert, LogOut, RefreshCw, Search, Shield, ShieldCheck } from "lucide-react";
 import { ApiError, type TotpSetup } from "../lib/api";
 import { buildIndex } from "../lib/fleet";
 import { clockLabel } from "../lib/format";
-import { routeHref, type Route } from "../lib/routing";
+import { routeHref, routeTitle, type Route } from "../lib/routing";
 import { api, errorText, FleetProvider, resourceNames, useConsole, type ConsoleControl, type Resource } from "./data";
 import { HistoryProvider } from "./history";
 import { useRoute } from "./hooks";
@@ -45,15 +45,24 @@ function Logo() {
   );
 }
 
+const gateTitles: Record<Exclude<ConsoleControl["session"], "ready">, string> = {
+  checking: "正在连接 · Portolan",
+  login: "登录 · Portolan",
+  error: "无法连接面板 · Portolan",
+};
+
 function Gate({ control }: { control: ConsoleControl }) {
   const [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    if (control.session !== "ready") document.title = gateTitles[control.session];
+  }, [control.session]);
   async function retry() {
     setRetrying(true);
     await control.connect();
     setRetrying(false);
   }
   return (
-    <div className="gate">
+    <main className="gate">
       <div className="gate-card">
         <div className="brand"><Logo />Portolan</div>
         {control.session === "login" && <Login login={control.login} />}
@@ -73,7 +82,7 @@ function Gate({ control }: { control: ConsoleControl }) {
           <p className="gate-loading" role="status"><Spinner />正在连接面板…</p>
         )}
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -256,7 +265,12 @@ function Shell({ control }: { control: ConsoleControl }) {
   const panelUpdate = usePanelUpdate();
   const [updating, setUpdating] = useState(false);
   const [creating, setCreating] = useState<PaletteAction | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const pageKey = "id" in route ? `${route.page}:${route.id}` : route.page;
+  const title = routeTitle(route, index);
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [pageKey]);
@@ -274,6 +288,16 @@ function Shell({ control }: { control: ConsoleControl }) {
     <FleetProvider value={fleet}>
       <HistoryProvider forwards={data.forwards}>
         <div className="app">
+          <a
+            className="skip-link"
+            href="#main-content"
+            onClick={(event) => {
+              event.preventDefault();
+              mainRef.current?.focus();
+            }}
+          >
+            跳到主要内容
+          </a>
           <Header
             route={route}
             control={control}
@@ -282,7 +306,7 @@ function Shell({ control }: { control: ConsoleControl }) {
             onSecurity={() => setSecurity(true)}
             onUpdate={() => setUpdating(true)}
           />
-          <main className="main">
+          <main ref={mainRef} id="main-content" className="main" tabIndex={-1}>
             <ConnectionNotice control={control} />
             {route.page === "overview" && <OverviewPage />}
             {route.page === "servers" && <ServersPage />}

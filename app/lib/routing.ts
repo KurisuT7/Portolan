@@ -24,6 +24,32 @@ export function parseRoute(hash: string): Route {
   return { page: "overview" };
 }
 
+export type TitleIndex = {
+  servers: ReadonlyMap<string, { name: string }>;
+  forwards: ReadonlyMap<string, { name: string }>;
+};
+
+export function routeTitle(route: Route, index: TitleIndex): string {
+  switch (route.page) {
+    case "servers":
+      return "服务器 · Portolan";
+    case "server": {
+      const server = index.servers.get(route.id);
+      return server ? `${server.name} · 服务器 · Portolan` : "服务器不存在 · Portolan";
+    }
+    case "nodes":
+      return "节点 · Portolan";
+    case "forwards":
+      return "转发 · Portolan";
+    case "forward": {
+      const forward = index.forwards.get(route.id);
+      return forward ? `${forward.name} · 转发 · Portolan` : "转发不存在 · Portolan";
+    }
+    default:
+      return "总览 · Portolan";
+  }
+}
+
 export function routeHref(route: Route) {
   switch (route.page) {
     case "servers":
