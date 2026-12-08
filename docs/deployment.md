@@ -13,6 +13,13 @@ curl -fsSLO https://github.com/KurisuT7/Portolan/releases/latest/download/instal
 sudo sh install-panel.sh --public-url https://panel.example.com
 ```
 
+如主机或下载机已安装 [GitHub CLI (`gh`)](https://cli.github.com/)，可在以 root 运行前核验安装脚本与发布包的 SLSA 构建来源证明：
+
+```bash
+gh attestation verify install-panel.sh --repo KurisuT7/Portolan
+gh attestation verify portolan_0.4.4_linux_amd64.tar.gz --repo KurisuT7/Portolan
+```
+
 | 参数 | 作用 |
 | --- | --- |
 | `--public-url URL` | 面板的 HTTPS 地址，写进配置，用在 Agent 安装命令里。首次安装必填。 |
@@ -43,20 +50,28 @@ curl http://127.0.0.1:8088/healthz
 
 ### 无法访问 GitHub 时
 
-在能访问 GitHub 的机器上下载对应架构的发布包和 `SHA256SUMS`，核对后复制到面板服务器：
+在能访问 GitHub 的机器上下载对应架构的发布包和 `SHA256SUMS`，核对摘要与构建来源证明后复制到面板服务器：
 
 ```bash
+gh attestation verify portolan_0.4.4_linux_amd64.tar.gz --repo KurisuT7/Portolan
 sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf portolan_0.4.4_linux_amd64.tar.gz
 sudo sh portolan_0.4.4_linux_amd64/install-panel.sh --public-url https://panel.example.com
 ```
 
+也可以在联网机器上用 `gh attestation download portolan_0.4.4_linux_amd64.tar.gz --repo KurisuT7/Portolan`
+下载证明文件（`.jsonl`）一并拷到离线主机，再通过 `gh attestation verify <发布包> --bundle <证明文件> --repo KurisuT7/Portolan`
+离线核验，之后运行 `sudo sh install-panel.sh --archive portolan_0.4.4_linux_amd64.tar.gz --public-url https://panel.example.com`。
 从解压目录运行时，脚本安装该目录里的文件。
 
 ## Docker
 
 镜像 `ghcr.io/kurisut7/portolan` 提供 `linux/amd64` 和 `linux/arm64`，标签与发布版本一致
-（如 `0.1.0`），`latest` 指向最新正式版。
+（如 `0.1.0`），`latest` 指向最新正式版。部署或升级前可用 `gh` 核验镜像的 SLSA 构建来源证明：
+
+```bash
+gh attestation verify oci://ghcr.io/kurisut7/portolan:0.4.4 --repo KurisuT7/Portolan
+```
 
 ```bash
 mkdir portolan && cd portolan

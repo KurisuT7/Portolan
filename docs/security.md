@@ -40,7 +40,8 @@
 - 核心不会自动更新。更新时 Agent 先用新 sing-box 对当前生效配置执行 `sing-box check`，通过才替换；重启后服务没有保持运行或没有持有端口，就换回原二进制。Realm 没有配置校验命令，只依赖重启后的检查。
 - 节点安装器要求显式的 Agent 下载地址（或本地文件）和预期 SHA-256，不会下载"最新版"；面板生成的安装命令会填好这些值。
 - Agent 不会自动更新。管理员下发更新后，Agent 只从面板下载随面板发布的 Agent 二进制，按任务中的 SHA-256 校验，确认新版本能运行并通过面板认证后才替换自身；新版本 3 分钟内没有连上面板就换回原二进制。
-- 面板发布包的 `SHA256SUMS` 随 GitHub Release 发布，安装脚本下载发布包后先校验再安装。
+- 面板发布包的 `SHA256SUMS` 随 GitHub Release 发布，安装脚本下载发布包后先校验再安装（目标主机只需常见基础工具，无需额外安装 `gh`）。
+- 发布工作流同时为所有发布文件（`*.tar.gz`、`install-panel.sh`、`SHA256SUMS`）以及多架构容器镜像 `ghcr.io/kurisut7/portolan` 生成基于 GitHub OIDC 无密钥签名的 SLSA 构建来源证明（GitHub Artifact Attestations），其中容器镜像的证明还会同步推送到 GHCR。管理员可在部署前使用 `gh attestation verify --repo KurisuT7/Portolan` 核验二进制发布包和容器镜像的构建来源，具体命令见[部署文档](deployment.md)。
 - 面板不会自动更新。管理员在控制台确认后，面板只写下要安装的版本号；root 的更新服务把它当作不可信
   输入，只接受比已安装版本新的 `vX.Y.Z`，从固定的 GitHub 仓库下载并按 `SHA256SUMS` 校验，与手动升级相同。
   面板进程本身没有更新所需的任何权限；Docker 部署的面板不接触 Docker socket，由管理员换镜像。
