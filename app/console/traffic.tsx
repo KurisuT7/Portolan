@@ -29,7 +29,7 @@ function Bytes({ value }: { value: number }) {
   return <>{parts.value}<small>{parts.unit}</small></>;
 }
 
-type Result = { key: string; range: TrafficRange; points?: ApiTrafficPoint[]; error?: string };
+type Result = { key: string; reload: number; range: TrafficRange; points?: ApiTrafficPoint[]; error?: string };
 
 // The traffic of a server or forward: the current cycle's totals, current
 // rates and a history by hour, day or cycle in the browser's time zone.
@@ -47,9 +47,9 @@ export function TrafficPanel({ kind, id, serverId, children }: { kind: Exclude<T
   useEffect(() => {
     const controller = new AbortController();
     api.trafficHistory(kind, id, range, controller.signal)
-      .then((points) => setResult({ key, range, points }))
+      .then((points) => setResult({ key, reload, range, points }))
       .catch((error) => {
-        if (!controller.signal.aborted) setResult((previous) => ({ key, range, points: previous?.key === key ? previous.points : undefined, error: errorText(error) }));
+        if (!controller.signal.aborted) setResult((previous) => ({ key, reload, range, points: previous?.key === key ? previous.points : undefined, error: errorText(error) }));
       });
     return () => controller.abort();
   }, [kind, id, range, key, minute, reload]);
@@ -62,7 +62,7 @@ export function TrafficPanel({ kind, id, serverId, children }: { kind: Exclude<T
   const portError = server?.reported_at ? portErrorText(server.port_error) : "";
   const unavailable = !!errors.traffic;
   const current = counted && !unavailable ? item ?? { rx_bytes: 0, tx_bytes: 0, rx_rate: 0, tx_rate: 0 } : null;
-  const loading = result?.key !== key;
+  const loading = result?.key !== key || result?.reload !== reload;
   const shown = result?.range ?? range;
   const points = result?.points ?? [];
   const inspected = selected ?? points.length - 1;
@@ -75,7 +75,7 @@ export function TrafficPanel({ kind, id, serverId, children }: { kind: Exclude<T
         <h2>流量{word === "本期" && server && <span className="section-note">本期 {cycleDays(server.since, resetDay)}</span>}</h2>
         <div className="quality-controls">
           <Segmented label="时间范围" value={range} options={ranges(word === "本期")} onChange={(value) => { setRange(value); setSelected(null); }} />
-          <button className="icon-btn" aria-label="刷新" title="刷新" onClick={() => setReload((value) => value + 1)}>
+          <button className="icon-btn" aria-label="刷新" title="刷新" disabled={loading} onClick={() => setReload((value) => value + 1)}>
             <RefreshCw size={15} className={loading ? "spin" : ""} />
           </button>
         </div>
@@ -96,7 +96,7 @@ export function TrafficPanel({ kind, id, serverId, children }: { kind: Exclude<T
             <strong>{result.points ? "未能更新，显示的是上次结果" : "暂时无法读取流量记录"}</strong>
             <span>{result.error}</span>
           </div>
-          <button className="btn btn-sm" onClick={() => setReload((value) => value + 1)}>重试</button>
+          <button className="btn btn-sm" disabled={loading} onClick={() => setReload((value) => value + 1)}>重试</button>
         </div>
       )}
       {!result?.points && !result?.error && <div className="chart-placeholder"><Spinner />读取中…</div>}

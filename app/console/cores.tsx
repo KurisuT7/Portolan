@@ -9,26 +9,36 @@ import { api, errorText, useFleet } from "./data";
 import { Dialog, ErrorText, Spinner, Status, toast, type Tone } from "./ui";
 
 export function CoreDialog({ onClose }: { onClose: () => void }) {
+  const [busyCores, setBusyCores] = useState<Partial<Record<CoreName, boolean>>>({});
+  const busyCount = Object.values(busyCores).filter(Boolean).length;
+  const busy = busyCount > 0;
   return (
-    <Dialog title="核心版本" onClose={onClose}>
+    <Dialog title="核心版本" onClose={onClose} busy={busy}>
       <div className="dialog-body">
-        {coreNames.map((core) => <CoreTargetRow key={core} core={core} />)}
+        {coreNames.map((core) => (
+          <CoreTargetRow
+            key={core}
+            core={core}
+            onBusyChange={(active) => setBusyCores((previous) => (previous[core] === active ? previous : { ...previous, [core]: active }))}
+          />
+        ))}
         <p className="hint">
           新装和重装的服务器使用目标版本。更新时 Agent 先用新的 sing-box 校验当前配置（Realm 没有校验命令），重启后服务没有正常运行就自动换回原版本。
           更新 sing-box 会短暂中断该服务器所有节点的连接，更新 Realm 会重启它的所有 Realm 转发。建议先更新一台试用。
         </p>
       </div>
       <div className="dialog-footer">
-        <button className="btn btn-primary" onClick={onClose}>完成</button>
+        <button className="btn btn-primary" disabled={busy} onClick={onClose}>完成</button>
       </div>
     </Dialog>
   );
 }
 
-function CoreTargetRow({ core }: { core: CoreName }) {
+function CoreTargetRow({ core, onBusyChange }: { core: CoreName; onBusyChange: (busy: boolean) => void }) {
   const { data, errors, refresh } = useFleet();
   const target = coreTarget(data.cores, core)?.version;
-  const [releases, setReleases] = useState<ApiCoreRelease[] | null>(null);
+  const [releaseReload, setReleaseReload] = useState(0);
+  const [releaseResult, setReleaseResult] = useState<{ reload: number; items: ApiCoreRelease[] | null; error: string }>({ reload: -1, items: null, error: "" });
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState<"" | "target" | "rollout">("");
   const [confirming, setConfirming] = useState(false);
@@ -36,16 +46,22 @@ function CoreTargetRow({ core }: { core: CoreName }) {
   const summary = coreSummary(data.servers, core, data.cores);
   const label = coreLabels[core];
   useEffect(() => {
-    api.coreReleases(core).then(setReleases).catch((failure) => {
-      setReleases([]);
-      setError(errorText(failure));
-    });
-  }, [core]);
+    const controller = new AbortController();
+    api.coreReleases(core, controller.signal)
+      .then((items) => setReleaseResult({ reload: releaseReload, items, error: "" }))
+      .catch((failure) => {
+        if (!controller.signal.aborted) setReleaseResult({ reload: releaseReload, items: [], error: errorText(failure) });
+      });
+    return () => controller.abort();
+  }, [core, releaseReload]);
+  const loadingReleases = releaseResult.reload !== releaseReload;
+  const releases = releaseResult.items;
   const versions = [...new Set([...(releases ?? []).map((release) => release.version), ...(target ? [target] : [])])];
   const choice = selected || target || versions[0] || "";
 
   async function saveTarget() {
     setBusy("target");
+    onBusyChange(true);
     setError("");
     try {
       await api.setCoreTarget(core, choice);
@@ -55,11 +71,13 @@ function CoreTargetRow({ core }: { core: CoreName }) {
       setError(errorText(failure));
     } finally {
       setBusy("");
+      onBusyChange(false);
     }
   }
 
   async function rollout() {
     setBusy("rollout");
+    onBusyChange(true);
     setError("");
     try {
       const { queued } = await api.rolloutCore(core);
@@ -70,6 +88,7 @@ function CoreTargetRow({ core }: { core: CoreName }) {
       setError(errorText(failure));
     } finally {
       setBusy("");
+      onBusyChange(false);
     }
   }
 
@@ -81,7 +100,7 @@ function CoreTargetRow({ core }: { core: CoreName }) {
       </div>
       <div className="core-row-controls">
         <select aria-label={`${label} 版本`} value={choice} disabled={!versions.length || !!busy} onChange={(event) => setSelected(event.target.value)}>
-          {!versions.length && <option value="">{releases ? "没有可用版本" : "正在读取 GitHub 版本…"}</option>}
+          {!versions.length && <option value="">{loadingReleases ? "正在读取 GitHub 版本…" : "没有可用版本"}</option>}
           {versions.map((version) => <option key={version} value={version}>{version}{version === releases?.[0]?.version ? " · 最新" : ""}</option>)}
         </select>
         <button className="btn btn-sm" disabled={!choice || choice === target || !!busy || !!errors.cores} onClick={saveTarget}>
@@ -119,6 +138,14 @@ function CoreTargetRow({ core }: { core: CoreName }) {
             </li>
           ))}
         </ul>
+      )}
+      {releaseResult.error && (
+        <div className="core-line">
+          <ErrorText>{releaseResult.error}</ErrorText>
+          <button type="button" className="btn btn-sm" disabled={loadingReleases} onClick={() => setReleaseReload((value) => value + 1)}>
+            {loadingReleases ? <Spinner size={14} /> : <RefreshCw size={14} />}重试
+          </button>
+        </div>
       )}
       <ErrorText>{error}</ErrorText>
     </section>

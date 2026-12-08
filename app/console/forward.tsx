@@ -134,6 +134,7 @@ export function ForwardPage({ id }: { id: string }) {
           onConfirm={async () => {
             await api.deleteForward(forward.id);
             toast(`已删除 ${forward.name}`);
+            await refresh();
             navigate({ page: "forwards" });
           }}
         />
@@ -145,20 +146,20 @@ export function ForwardPage({ id }: { id: string }) {
 function Quality({ forward, version }: { forward: ApiForward; version: number }) {
   const [range, setRange] = useState<ProbeHistoryRange>("24h");
   const [reload, setReload] = useState(0);
-  const [result, setResult] = useState<{ range: ProbeHistoryRange; history?: ApiForwardProbeHistory; error?: string } | null>(null);
+  const [result, setResult] = useState<{ range: ProbeHistoryRange; reload: number; history?: ApiForwardProbeHistory; error?: string } | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     api.probeHistory(forward.id, range, controller.signal)
-      .then((history) => setResult({ range, history }))
+      .then((history) => setResult({ range, reload, history }))
       .catch((error) => {
-        if (!controller.signal.aborted) setResult((previous) => ({ range, history: previous?.range === range ? previous.history : undefined, error: errorText(error) }));
+        if (!controller.signal.aborted) setResult((previous) => ({ range, reload, history: previous?.range === range ? previous.history : undefined, error: errorText(error) }));
       });
     return () => controller.abort();
   }, [forward.id, range, version, reload]);
 
   const history = result?.history;
-  const loading = result?.range !== range;
+  const loading = result?.range !== range || result?.reload !== reload;
   const points = history?.points ?? [];
   const latencyKnown = points.some(hasLatency);
   const sampled = points.filter((point) => point.attempts > 0 && point.status !== "unsupported").length;
@@ -176,7 +177,7 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
         <h2>质量</h2>
         <div className="quality-controls">
           <Segmented label="时间范围" value={range} options={ranges} onChange={(value) => { setRange(value); setSelected(null); }} />
-          <button className="icon-btn" aria-label="刷新" title="刷新" onClick={() => setReload((value) => value + 1)}>
+          <button className="icon-btn" aria-label="刷新" title="刷新" disabled={loading} onClick={() => setReload((value) => value + 1)}>
             <RefreshCw size={15} className={loading ? "spin" : ""} />
           </button>
         </div>
@@ -188,7 +189,7 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
             <strong>{history ? "未能更新，显示的是上次结果" : "暂时无法读取质量记录"}</strong>
             <span>{result.error}</span>
           </div>
-          <button className="btn btn-sm" onClick={() => setReload((value) => value + 1)}>重试</button>
+          <button className="btn btn-sm" disabled={loading} onClick={() => setReload((value) => value + 1)}>重试</button>
         </div>
       )}
       {!history && !result?.error && <div className="chart-placeholder"><Spinner />读取中…</div>}

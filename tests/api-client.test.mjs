@@ -56,6 +56,10 @@ test("external cancellation stays distinguishable from a connection failure", as
     new PortolanApi().servers(controller.signal),
     (error) => error.name === "AbortError" && !(error instanceof ApiError),
   );
+  await assert.rejects(
+    new PortolanApi().coreReleases("sing-box", controller.signal),
+    (error) => error.name === "AbortError" && !(error instanceof ApiError),
+  );
 });
 
 test("response body consumption stays inside the request timeout", async (t) => {

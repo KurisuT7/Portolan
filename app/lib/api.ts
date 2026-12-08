@@ -376,8 +376,8 @@ export class PortolanApi {
     return this.request<ApiCores>("/api/v1/cores", { signal });
   }
 
-  async coreReleases(core: CoreName) {
-    return (await this.request<{ items: ApiCoreRelease[] }>(`/api/v1/cores/${core}/releases`)).items ?? [];
+  async coreReleases(core: CoreName, signal?: AbortSignal) {
+    return (await this.request<{ items: ApiCoreRelease[] }>(`/api/v1/cores/${core}/releases`, { signal })).items ?? [];
   }
 
   // The panel downloads and verifies both architectures before answering.

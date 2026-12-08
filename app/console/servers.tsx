@@ -171,7 +171,7 @@ function ServerCard({ server }: { server: ApiServer }) {
 }
 
 export function ServerPage({ id }: { id: string }) {
-  const { data, errors, index, now } = useFleet();
+  const { data, errors, index, now, refresh } = useFleet();
   const [dialog, setDialog] = useState<"edit" | "install" | "delete" | "node" | "forward" | null>(null);
   const server = index.servers.get(id);
   if (!server) {
@@ -244,6 +244,7 @@ export function ServerPage({ id }: { id: string }) {
           onConfirm={async () => {
             await api.deleteServer(server.id);
             toast(`已删除 ${server.name}`);
+            await refresh();
             navigate({ page: "servers" });
           }}
         />
