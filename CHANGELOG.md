@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-08
+
+### 变更
+
+- 控制台的节点行、明细列表、事件列表、右侧检查栏和弹窗页头页脚改用内缩分隔线，层次更清晰。
+- 转发卡片底部改为行内操作栏，直接提供启用开关、编辑和删除；配置同步异常时卡片顶部显示警示色条，并可直接点击「重新同步」重试下发。
+- 服务器、节点和转发的新建与编辑弹窗在修改内容后增加未保存保护，误点关闭或取消时在弹窗内提示确认，避免丢失已填写内容。
+- 登录会话失效（401）时改为在当前页面弹出重新登录窗口，支持输入管理员令牌与两步验证码就地恢复会话并保留当前页面与表单内容，也可选择退出到登录页。
+
 ## [0.4.4] - 2026-12-02
 
 ### 修复
@@ -175,7 +184,8 @@
 - 只有一个管理员账号。
 - 节点只支持使用 systemd 的 x86_64/aarch64 Linux。
 
-[Unreleased]: https://github.com/KurisuT7/Portolan/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/KurisuT7/Portolan/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.5
 [0.4.4]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.4
 [0.4.3]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.3
 [0.4.2]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.2
