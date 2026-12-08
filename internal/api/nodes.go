@@ -26,7 +26,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 	var request createNodeRequest
 	if err := decodeJSON(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	server, err := s.store.GetServer(r.Context(), request.ServerID)
@@ -56,15 +56,15 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createNodes(w http.ResponseWriter, r *http.Request) {
 	var request createNodesRequest
 	if err := decodeJSON(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if len(request.Nodes) == 0 {
-		writeError(w, http.StatusBadRequest, "至少添加一个节点")
+		writeErrorCode(w, http.StatusBadRequest, "empty_node_batch", "至少添加一个节点")
 		return
 	}
 	if len(request.Nodes) > maxBatchCreateNodes {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("一次最多创建 %d 个节点", maxBatchCreateNodes))
+		writeErrorCode(w, http.StatusBadRequest, "node_batch_too_large", fmt.Sprintf("一次最多创建 %d 个节点", maxBatchCreateNodes))
 		return
 	}
 	server, err := s.store.GetServer(r.Context(), request.ServerID)
@@ -134,7 +134,7 @@ func (s *Server) getNode(w http.ResponseWriter, r *http.Request) {
 func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	var request updateNodeRequest
 	if err := decodeJSON(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	previous, err := s.store.GetNode(r.Context(), r.PathValue("id"))
@@ -273,7 +273,7 @@ func buildNode(server model.Server, node *model.Node, settings nodeSettings, pre
 		node.Snell = &spec
 		profile = "Snell v" + strconv.Itoa(spec.Version)
 	default:
-		return "", fmt.Errorf("%w: unsupported protocol", store.ErrInvalidInput)
+		return "", fmt.Errorf("%w: 不支持的节点协议", store.ErrInvalidInput)
 	}
 	if node.ShadowTLS != nil {
 		profile += " · ShadowTLS"
@@ -326,26 +326,26 @@ func (s *Server) exportNode(w http.ResponseWriter, r *http.Request) {
 	}
 	address := valueOr(r.URL.Query().Get("address"), server.Address)
 	if strings.TrimSpace(address) == "" {
-		writeError(w, http.StatusConflict, "server address is still waiting for Agent auto-detection")
+		writeErrorCode(w, http.StatusConflict, "server_address_pending", "服务器地址尚未识别完成，请等待 Agent 上报后重试")
 		return
 	}
 	port, mapped := server.PublicPort(address, node.ListenPort)
 	if rawPort := r.URL.Query().Get("port"); rawPort != "" {
 		parsed, err := strconv.ParseUint(rawPort, 10, 16)
 		if err != nil || parsed == 0 {
-			writeError(w, http.StatusBadRequest, "invalid published port")
+			writeErrorCode(w, http.StatusBadRequest, "invalid_published_port", "发布端口无效")
 			return
 		}
 		port, mapped = uint16(parsed), true
 	}
 	if !mapped {
-		writeError(w, http.StatusConflict, fmt.Sprintf("端口 %d 不在 %s 的端口映射内，无法经公网 IPv4 连接", node.ListenPort, server.Name))
+		writeErrorCode(w, http.StatusConflict, "port_not_mapped", fmt.Sprintf("端口 %d 不在 %s 的端口映射内，无法经公网 IPv4 连接", node.ListenPort, server.Name))
 		return
 	}
 	name := valueOr(r.URL.Query().Get("name"), node.Name)
 	client, err := configgen.ExportClient(node, configgen.PublishedEndpoint{Address: address, Port: port, Name: name})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeErrorCode(w, http.StatusBadRequest, "node_export_failed", "无法导出客户端链接，请检查节点配置", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, client)

@@ -21,7 +21,7 @@ func (s *Server) listForwards(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createForward(w http.ResponseWriter, r *http.Request) {
 	var forward model.Forward
 	if err := decodeJSON(w, r, &forward); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	forward.Enabled = true
@@ -37,7 +37,7 @@ func (s *Server) createForward(w http.ResponseWriter, r *http.Request) {
 func (s *Server) updateForward(w http.ResponseWriter, r *http.Request) {
 	var forward model.Forward
 	if err := decodeJSON(w, r, &forward); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	updated, err := s.store.UpdateForward(r.Context(), r.PathValue("id"), forward)
@@ -71,7 +71,7 @@ func (s *Server) triggerForwardProbe(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-deadline.C:
-			writeError(w, http.StatusGatewayTimeout, "入口 Agent 未在 8 秒内返回本次探测结果")
+			writeErrorCode(w, http.StatusGatewayTimeout, "probe_timeout", "入口 Agent 未在 8 秒内返回本次探测结果")
 			return
 		case <-ticker.C:
 			current, lookupErr := s.store.GetJobSummary(r.Context(), job.ID)
@@ -89,7 +89,7 @@ func (s *Server) triggerForwardProbe(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusOK, probe)
 				return
 			case "failed":
-				writeError(w, http.StatusBadGateway, "入口 Agent 探测失败："+current.Result)
+				writeErrorCode(w, http.StatusBadGateway, "probe_failed", "入口 Agent 探测失败，请检查入口服务器与目标连通性", current.Result)
 				return
 			}
 		}
@@ -121,7 +121,7 @@ func (s *Server) forwardProbeHistory(w http.ResponseWriter, r *http.Request) {
 	case "7d":
 		window, bucket = 7*24*time.Hour, 2*time.Hour
 	default:
-		writeError(w, http.StatusBadRequest, "range must be one of 1h, 6h, 24h or 7d")
+		writeErrorCode(w, http.StatusBadRequest, "invalid_probe_range", "时间范围仅支持 1h、6h、24h 或 7d")
 		return
 	}
 	to := time.Now().UTC()

@@ -114,3 +114,25 @@ test("authentication failures preserve HTTP status for the login gate", async (t
     (error) => error instanceof ApiError && error.status === 401,
   );
 });
+
+test("structured API errors parse code, error message, retry_after and details", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json(
+      {
+        code: "probe_failed",
+        error: "入口 Agent 探测失败，请检查入口服务器与目标连通性",
+        details: "dial tcp 203.0.113.2:443: i/o timeout",
+      },
+      { status: 502 },
+    ),
+  );
+  await assert.rejects(
+    new PortolanApi().probeForward("fwd-1"),
+    (error) =>
+      error instanceof ApiError &&
+      error.status === 502 &&
+      error.code === "probe_failed" &&
+      error.message === "入口 Agent 探测失败，请检查入口服务器与目标连通性" &&
+      error.details === "dial tcp 203.0.113.2:443: i/o timeout",
+  );
+});

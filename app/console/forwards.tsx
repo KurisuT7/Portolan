@@ -3,6 +3,7 @@
 import { Fragment, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowUpDown, Check, Plus } from "lucide-react";
 import { ApiError, type ApiForward, type ForwardInput } from "../lib/api";
+import { COPY } from "../lib/copy";
 import { displayPort, serverEndpoint } from "../lib/endpoints";
 import { forwardTarget, regionParts, routeState } from "../lib/fleet";
 import { byteLength, milliseconds, percent } from "../lib/format";
@@ -26,9 +27,9 @@ export function networksLabel(forward: Pick<ApiForward, "networks">) {
 }
 
 export function probeBadge(tone: Tone, label: string) {
-  if (tone === "good") return "正常";
-  if (tone === "warn") return "波动";
-  if (tone === "bad") return "不可达";
+  if (tone === "good") return COPY.probe.stable;
+  if (tone === "warn") return COPY.probe.degraded;
+  if (tone === "bad") return COPY.probe.down;
   return label;
 }
 
@@ -146,7 +147,7 @@ function RouteCard({ forward, link }: { forward: ApiForward; link: ReturnType<ty
           {endpoint && <CopyButton value={endpoint} label="复制入口地址" />}
         </span>
         {target.node && forward.enabled && endpoint && (
-          <NodeLinkButton link={link} node={target.node} forward={forward} label="客户端链接" title="复制客户端链接，地址和端口已替换为此入口" />
+          <NodeLinkButton link={link} node={target.node} forward={forward} label={COPY.actions.copyClientLink} title="复制客户端链接，地址和端口已替换为此入口" />
         )}
       </div>
       {(config.tone === "bad" || (config.tone === "warn" && config.label !== "等待状态确认")) && (

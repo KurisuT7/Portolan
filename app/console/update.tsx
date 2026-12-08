@@ -5,13 +5,22 @@ import { ArrowUpCircle } from "lucide-react";
 import { ApiError, type ApiPanelUpdate } from "../lib/api";
 import { imageTag, panelUpdateView, releaseNotesUrl, updateOutcome, type PanelUpdateView } from "../lib/update";
 import { api, errorText } from "./data";
-import { CodeBlock, Dialog, ErrorText, Spinner, toast } from "./ui";
+import { CodeBlock, DiagnosticNotice, Dialog, ErrorText, Spinner, toast, type Tone } from "./ui";
 
 // Remembers the release this tab asked for, so the outcome can be shown after the restart signs everyone out.
 const storageKey = "portolan.panel-update";
 const checkEvery = 30 * 60_000;
 const pollEvery = 2_000;
 const pollLimit = 15 * 60_000;
+
+export type PanelUpdateDiagnostic = {
+  tone: Tone;
+  code: string;
+  title: string;
+  summary: string;
+  command: string;
+  details?: string;
+};
 
 function rememberedTarget() {
   try {
@@ -35,6 +44,7 @@ export function usePanelUpdate() {
   const [status, setStatus] = useState<ApiPanelUpdate | null>(null);
   const [watching, setWatching] = useState("");
   const [phase, setPhase] = useState<UpdatePhase>("installing");
+  const [diagnostic, setDiagnostic] = useState<PanelUpdateDiagnostic | null>(null);
 
   const load = useCallback(async (signal?: AbortSignal, check = false) => {
     const next = await api.panelUpdate(signal, check);
@@ -52,8 +62,19 @@ export function usePanelUpdate() {
         const outcome = updateOutcome(target, next);
         if (outcome === "running") return setWatching(target);
         rememberTarget("");
-        if (outcome === "succeeded") toast(`面板已更新到 ${target}`);
-        if (outcome === "failed") toast(`更新到 ${target} 没有成功，面板仍是 ${next.current}`, "bad");
+        if (outcome === "succeeded") {
+          setDiagnostic(null);
+          toast(`面板已更新到 ${target}`);
+        }
+        if (outcome === "failed") {
+          setDiagnostic({
+            tone: "bad",
+            code: "update_failed",
+            title: `面板更新到 ${target} 失败`,
+            summary: `面板当前仍是 ${next.current}，请登录面板服务器检查更新日志。`,
+            command: "journalctl -u portolan-panel-update",
+          });
+        }
       } catch { /* the next check retries; a missing update notice does not block the console */ }
     }
     void check(true);
@@ -86,7 +107,13 @@ export function usePanelUpdate() {
         if (outcome !== "running") {
           rememberTarget("");
           setWatching("");
-          toast(`更新到 ${target} 没有成功，面板仍是 ${next.current}`, "bad");
+          setDiagnostic({
+            tone: "bad",
+            code: "update_failed",
+            title: `面板更新到 ${target} 失败`,
+            summary: `面板当前仍是 ${next.current}，请登录面板服务器检查更新日志。`,
+            command: "journalctl -u portolan-panel-update",
+          });
           return;
         }
       } catch (failure) {
@@ -100,7 +127,14 @@ export function usePanelUpdate() {
       if (stopped) return;
       if (Date.now() > deadline) {
         setWatching("");
-        toast("更新没有在 15 分钟内完成，请在面板服务器上查看 journalctl -u portolan-panel-update", "bad");
+        setDiagnostic({
+          tone: "bad",
+          code: "update_timeout",
+          title: "面板更新未在 15 分钟内完成",
+          summary: "请登录面板服务器检查更新日志。",
+          command: "journalctl -u portolan-panel-update",
+          details: `target=${target}, timeout=15m`,
+        });
         return;
       }
       timer = window.setTimeout(tick, pollEvery);
@@ -115,13 +149,33 @@ export function usePanelUpdate() {
   async function start(version: string) {
     const { pending } = await api.startPanelUpdate(version);
     rememberTarget(pending);
+    setDiagnostic(null);
     setPhase("installing");
     setWatching(pending);
     await load().catch(() => undefined);
   }
 
   const view: PanelUpdateView = target ? { kind: "updating", target } : panelUpdateView(status);
-  return { status, view, phase, start, check: () => load(undefined, true) };
+  const activeDiagnostic: PanelUpdateDiagnostic | null = diagnostic
+    ?? (view.kind === "available" && view.method === "updater" && view.unanswered
+      ? {
+          tone: "warn",
+          code: "updater_unanswered",
+          title: "更新服务没有响应",
+          summary: "请登录面板服务器检查更新服务状态。",
+          command: "systemctl status portolan-panel-update.path",
+        }
+      : view.kind === "available" && view.method === "updater" && view.failedFrom && status
+        ? {
+            tone: "bad",
+            code: "update_failed",
+            title: `上次更新到 ${view.target} 没有成功`,
+            summary: `面板当前仍是 ${status.current}，请登录面板服务器检查更新日志。`,
+            command: "journalctl -u portolan-panel-update",
+          }
+        : null);
+
+  return { status, view, phase, diagnostic, activeDiagnostic, start, check: () => load(undefined, true) };
 }
 
 // Checks GitHub now and opens the update dialog when a newer release exists.
@@ -202,8 +256,37 @@ export function PanelUpdateDialog({ control, onClose }: { control: PanelUpdateCo
         ) : view.method === "updater" ? (
           <>
             <p>面板会下载新版本，按发布的校验和核对后安装并重启。重启期间页面会断开半分钟左右，之后需要重新登录。节点和转发不受影响；新版本没有正常启动时会自动换回 {current}。</p>
-            {view.failedFrom && <ErrorText>上次更新到 {view.target} 没有成功，面板仍是 {current}。原因可以在面板服务器上用 journalctl -u portolan-panel-update 查看。</ErrorText>}
-            {view.unanswered && <ErrorText>更新服务没有响应。在面板服务器上运行 systemctl status portolan-panel-update.path 检查。</ErrorText>}
+            {control.diagnostic && (
+              <DiagnosticNotice
+                tone={control.diagnostic.tone}
+                code={control.diagnostic.code}
+                title={control.diagnostic.title}
+                summary={control.diagnostic.summary}
+                command={control.diagnostic.command}
+                commandLabel="复制排查命令"
+                details={control.diagnostic.details}
+              />
+            )}
+            {view.failedFrom && control.diagnostic?.code !== "update_failed" && (
+              <DiagnosticNotice
+                tone="bad"
+                code="update_failed"
+                title={`上次更新到 ${view.target} 没有成功`}
+                summary={`面板当前仍是 ${current}，请登录面板服务器检查更新日志。`}
+                command="journalctl -u portolan-panel-update"
+                commandLabel="复制排查命令"
+              />
+            )}
+            {view.unanswered && (
+              <DiagnosticNotice
+                tone="warn"
+                code="updater_unanswered"
+                title="更新服务没有响应"
+                summary="请登录面板服务器检查更新服务是否正常运行。"
+                command="systemctl status portolan-panel-update.path"
+                commandLabel="复制排查命令"
+              />
+            )}
           </>
         ) : view.method === "docker" ? (
           <>

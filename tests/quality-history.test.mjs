@@ -87,7 +87,9 @@ test("returns exact bucket windows and compact point explanations", () => {
     start: "2026-07-26T00:15:00Z",
     end: "2026-07-26T00:30:00Z",
   });
-  assert.equal(probeStatusLabel("degraded"), "质量下降");
+  assert.equal(probeStatusLabel("stable"), "正常");
+  assert.equal(probeStatusLabel("degraded"), "波动");
+  assert.equal(probeStatusLabel("down"), "不可达");
   assert.equal(probePointIssue(points[1]), "建连失败 5.00%");
 });
 

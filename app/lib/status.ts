@@ -24,9 +24,13 @@ const running = (unit: ApiUnit) => unit.active_state === "active" && unit.sub_st
 export function unitDetail(unit: ApiUnit) {
   if (running(unit)) return "运行中";
   if (unit.sub_state === "auto-restart") return "反复重启";
+  if (unit.active_state === "activating") return "启动中";
+  if (unit.active_state === "deactivating") return "停止中";
+  if (unit.active_state === "reloading") return "重载中";
   if (unit.active_state === "failed") return "启动失败";
   if (unit.active_state === "inactive") return "已停止";
-  return `${unit.active_state}/${unit.sub_state}`;
+  if (unit.active_state === "active") return "运行异常";
+  return "状态异常";
 }
 
 // Service state is only claimed while the Agent heartbeat is fresh.

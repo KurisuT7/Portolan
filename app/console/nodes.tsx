@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Link2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { ApiError, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type ClientExport, type SavedNode } from "../lib/api";
+import { COPY } from "../lib/copy";
 import { displayPort, publicPort, serverHost } from "../lib/endpoints";
 import { regionParts } from "../lib/fleet";
 import { hostRanges, natPortHint } from "../lib/nat";
@@ -237,7 +238,7 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
                         {counted && `${cycleWord(server)} ${formatBytes(traffic ? totalBytes(traffic) : 0)}`}
                       </span>
                       <div className="node-actions">
-                        <NodeLinkButton link={link} node={node} label="复制链接" disabled={!!errors.nodes} />
+                        <NodeLinkButton link={link} node={node} label={COPY.actions.copyClientLink} disabled={!!errors.nodes} />
                         {node.managed && (
                           <button className="icon-btn" disabled={!!errors.nodes || !!opening} aria-label={`编辑 ${node.name}`} title="编辑" onClick={() => void edit(node)}>
                             {opening === node.id ? <Spinner size={15} /> : <Pencil size={15} />}

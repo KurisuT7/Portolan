@@ -45,7 +45,8 @@ func (s *Server) listCoreReleases(w http.ResponseWriter, r *http.Request) {
 	}
 	releases, err := s.cores.Releases(r.Context(), core)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "无法从 GitHub 读取版本列表："+err.Error())
+		s.logger.Error("listing core releases failed", "core", core, "error", err)
+		writeErrorCode(w, http.StatusBadGateway, "core_releases_fetch_failed", "无法从 GitHub 读取版本列表，请稍后重试")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": releases})
@@ -62,17 +63,18 @@ func (s *Server) setCoreTarget(w http.ResponseWriter, r *http.Request) {
 		Version string `json:"version"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if !cores.ValidVersion(core, request.Version) {
-		writeError(w, http.StatusBadRequest, "版本号无效或低于 Portolan 支持的最低版本")
+		writeErrorCode(w, http.StatusBadRequest, "invalid_core_version", "版本号无效或低于 Portolan 支持的最低版本")
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(archiveWriteTimeout))
 	digests, err := s.cores.Fetch(r.Context(), core, request.Version)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		s.logger.Error("fetching core release failed", "core", core, "version", request.Version, "error", err)
+		writeErrorCode(w, http.StatusBadGateway, "core_fetch_failed", "下载或校验核心版本失败，请稍后重试")
 		return
 	}
 	target := model.CoreTarget{Core: core, Version: request.Version, SHA256: digests}
@@ -100,7 +102,7 @@ func (s *Server) rolloutCore(w http.ResponseWriter, r *http.Request) {
 	}
 	target, ok := targets[core]
 	if !ok {
-		writeError(w, http.StatusConflict, "尚未选择目标版本")
+		writeErrorCode(w, http.StatusConflict, "core_target_not_set", "尚未选择目标版本")
 		return
 	}
 	servers, err := s.store.ListServers(r.Context())
@@ -133,7 +135,7 @@ func (s *Server) updateServerCore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if server.Runtime == nil {
-		writeError(w, http.StatusConflict, "这台服务器的 Agent 版本较旧，重装 Agent 后才能在线更新核心")
+		writeErrorCode(w, http.StatusConflict, "agent_too_old", "这台服务器的 Agent 版本较旧，重装 Agent 后才能在线更新核心")
 		return
 	}
 	job, err := s.store.EnqueueCoreUpdate(r.Context(), server.ID, core)
@@ -152,7 +154,7 @@ func (s *Server) agentCoreDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	version, arch := r.PathValue("version"), r.PathValue("arch")
 	if !cores.ValidVersion(core, version) || !slices.Contains(cores.Arches, arch) {
-		writeError(w, http.StatusBadRequest, "invalid core archive")
+		writeErrorCode(w, http.StatusBadRequest, "invalid_core_archive", "核心安装包参数无效")
 		return
 	}
 	s.serveArchive(w, r, s.cores.Path(core, version, arch))
@@ -176,7 +178,7 @@ func (s *Server) installerCoreDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	target, ok := targets[core]
 	if !ok || !slices.Contains(cores.Arches, arch) {
-		writeError(w, http.StatusNotFound, "core archive is unavailable")
+		writeErrorCode(w, http.StatusNotFound, "core_archive_unavailable", "核心安装包不可用")
 		return
 	}
 	s.serveArchive(w, r, s.cores.Path(core, target.Version, arch))
@@ -185,7 +187,7 @@ func (s *Server) installerCoreDownload(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveArchive(w http.ResponseWriter, r *http.Request, path string) {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		writeError(w, http.StatusNotFound, "core archive is unavailable")
+		writeErrorCode(w, http.StatusNotFound, "core_archive_unavailable", "核心安装包不可用")
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(archiveWriteTimeout))
@@ -197,7 +199,7 @@ func (s *Server) serveArchive(w http.ResponseWriter, r *http.Request, path strin
 func (s *Server) pathCore(w http.ResponseWriter, r *http.Request) (model.Core, bool) {
 	core := model.Core(r.PathValue("core"))
 	if !core.Valid() {
-		writeError(w, http.StatusNotFound, "unknown core")
+		writeErrorCode(w, http.StatusNotFound, "unknown_core", "不支持的核心类型")
 		return "", false
 	}
 	return core, true

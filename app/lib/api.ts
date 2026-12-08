@@ -251,14 +251,24 @@ export type ApiPanelUpdate = {
 export type TotpSetup = { secret: string; uri: string; qr: { size: number; rows: string[] } };
 
 export class ApiError extends Error {
+  status: number;
+  // Stable reason from the panel, such as "totp_required" or "login_locked".
+  code: string;
+  retryAfter: number;
+  details: string;
+
   constructor(
-    public status: number,
+    status: number,
     message: string,
-    // Stable reason from the panel, such as "totp_required" or "login_locked".
-    public code = "",
-    public retryAfter = 0,
+    code = "",
+    retryAfter = 0,
+    details = "",
   ) {
     super(message);
+    this.status = status;
+    this.code = code;
+    this.retryAfter = retryAfter;
+    this.details = details;
   }
 }
 
@@ -545,15 +555,17 @@ export class PortolanApi {
         let message = `请求失败（${response.status}）`;
         let code = "";
         let retryAfter = 0;
+        let details = "";
         try {
-          const body = (await response.json()) as { error?: string; code?: string; retry_after?: number };
+          const body = (await response.json()) as { error?: string; code?: string; retry_after?: number; details?: string };
           if (body.error) message = body.error;
           code = body.code ?? "";
           retryAfter = body.retry_after ?? 0;
+          details = typeof body.details === "string" ? body.details : "";
         } catch (error) {
           if (controller.signal.aborted || init.signal?.aborted) throw error;
         }
-        throw new ApiError(response.status, message, code, retryAfter);
+        throw new ApiError(response.status, message, code, retryAfter, details);
       }
       if (response.status === 204) return undefined as T;
       return (await response.json()) as T;

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Activity, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { ApiForward, ApiForwardProbeHistory, ProbeHistoryRange } from "../lib/api";
+import { COPY } from "../lib/copy";
 import { serverEndpoint } from "../lib/endpoints";
 import { forwardTarget, regionParts, routeState } from "../lib/fleet";
 import { milliseconds, parseTime, percent, relativeTime, timeLabel } from "../lib/format";
@@ -15,7 +16,7 @@ import { engineLabels, ForwardForm, networksLabel, probeBadge } from "./forwards
 import { navigate } from "./hooks";
 import { NodeLinkButton, useNodeLink } from "./nodes";
 import { TrafficPanel } from "./traffic";
-import { Address, Badge, ConfirmDelete, CopyButton, Empty, PageHeader, Segmented, Spinner, Status, toast, type Tone } from "./ui";
+import { Address, Badge, ConfirmDelete, CopyButton, DiagnosticNotice, Empty, PageHeader, Segmented, Spinner, Status, toast, type Tone } from "./ui";
 
 const ranges: ReadonlyArray<{ value: ProbeHistoryRange; label: string }> = [
   { value: "1h", label: "1 小时" },
@@ -95,7 +96,7 @@ export function ForwardPage({ id }: { id: string }) {
             <Status tone={config.tone}>配置{config.label}</Status>
             {route.stopped && <Status tone="bad">转发进程未运行 · {route.engineDetail}</Status>}
             {target.node && forward.enabled && endpoint && (
-              <NodeLinkButton link={link} node={target.node} forward={forward} label="复制客户端链接" title="地址和端口已替换为此入口" />
+              <NodeLinkButton link={link} node={target.node} forward={forward} label={COPY.actions.copyClientLink} title="地址和端口已替换为此入口" />
             )}
           </div>
         </div>
@@ -114,12 +115,13 @@ export function ForwardPage({ id }: { id: string }) {
         </div>
       </div>
       {failure && (
-        <div className="notice tone-bad">
-          <div className="notice-body">
-            <strong>入口无法连接目标{probe.detail ? `：${probe.detail}` : ""}</strong>
-            <code>{failure}</code>
-          </div>
-        </div>
+        <DiagnosticNotice
+          tone="bad"
+          title={`入口无法连接目标${probe.detail ? `：${probe.detail}` : ""}`}
+          summary={probe.detail ? "请检查入口服务器到目标端口的网络连通性与防火墙规则。" : "入口服务器未能与目标建立 TCP 连接，请检查目标端口与网络连通性。"}
+          details={failure}
+          detailsLabel="查看技术详情"
+        />
       )}
       <Quality forward={forward} version={version} />
       <TrafficPanel kind="forward" id={forward.id} serverId={forward.ingress_server_id} />

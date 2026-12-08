@@ -284,7 +284,7 @@ function Shell({ control }: { control: ConsoleControl }) {
           />
           <main className="main">
             <ConnectionNotice control={control} />
-            {route.page === "overview" && <OverviewPage />}
+            {route.page === "overview" && <OverviewPage panelDiagnostic={panelUpdate.activeDiagnostic} />}
             {route.page === "servers" && <ServersPage />}
             {route.page === "server" && <ServerPage key={route.id} id={route.id} />}
             {route.page === "nodes" && <NodesPage server={route.server} />}

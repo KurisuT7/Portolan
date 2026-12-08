@@ -1,4 +1,5 @@
 import type { ApiForward, ApiForwardProbe, ApiForwardProbeHistoryPoint } from "./api";
+import { COPY } from "./copy.ts";
 
 export const QUALITY_LATENCY_THRESHOLD_MS = 500;
 export const QUALITY_JITTER_THRESHOLD_MS = 30;
@@ -16,11 +17,11 @@ export type QualityIncident = {
 };
 
 export function probeStatusLabel(status: ApiForwardProbeHistoryPoint["status"]) {
-  if (status === "stable") return "稳定";
-  if (status === "degraded") return "质量下降";
-  if (status === "down") return "连接中断";
-  if (status === "unsupported") return "仅 UDP";
-  return "无数据";
+  if (status === "stable") return COPY.probe.stable;
+  if (status === "degraded") return COPY.probe.degraded;
+  if (status === "down") return COPY.probe.down;
+  if (status === "unsupported") return COPY.probe.unsupported;
+  return COPY.probe.unknown;
 }
 
 export function isProbeFresh(probe: ApiForwardProbe, now = Date.now()) {
@@ -237,13 +238,13 @@ export function probeState(
 ): { label: string; tone: ProbeTone; detail: string } {
   if (unavailable) return { label: "数据未更新", tone: "neutral", detail: "" };
   if (!forward.enabled) return { label: "已停用", tone: "neutral", detail: "" };
-  if (!forward.networks.includes("tcp") || probe?.status === "unsupported") return { label: "仅 UDP", tone: "neutral", detail: "不测量" };
+  if (!forward.networks.includes("tcp") || probe?.status === "unsupported") return { label: COPY.probe.unsupported, tone: "neutral", detail: "不测量" };
   const changedAt = forward.updated_at ? Date.parse(forward.updated_at) : Number.NaN;
   if (!probe || !isProbeFresh(probe, now) || Date.parse(probe.checked_at) < changedAt) return { label: "等待采样", tone: "neutral", detail: "" };
-  if (probe.status === "down") return { label: "不可达", tone: "bad", detail: probeFailureHint(probe.last_error) };
+  if (probe.status === "down") return { label: COPY.probe.down, tone: "bad", detail: probeFailureHint(probe.last_error) };
   return {
     label: formatMilliseconds(probe.latency_ms),
     tone: probe.status === "stable" ? "good" : "warn",
-    detail: probe.status === "degraded" ? "波动" : "",
+    detail: probe.status === "degraded" ? COPY.probe.degraded : "",
   };
 }

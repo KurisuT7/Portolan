@@ -66,7 +66,7 @@ func (s *Server) createServer(w http.ResponseWriter, r *http.Request) {
 		Region  string `json:"region"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	server := model.Server{Name: request.Name, Address: request.Address, Region: request.Region}
@@ -110,7 +110,7 @@ func (s *Server) updateServer(w http.ResponseWriter, r *http.Request) {
 		NATPorts *[]model.PortMapping `json:"nat_ports"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	server, err := s.store.UpdateServer(r.Context(), r.PathValue("id"), request.Name, request.Address, request.Region,
@@ -190,7 +190,7 @@ func (s *Server) reorder(w http.ResponseWriter, r *http.Request, save func(conte
 		IDs []string `json:"ids"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if err := save(r.Context(), request.IDs); err != nil {

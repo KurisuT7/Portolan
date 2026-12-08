@@ -44,24 +44,25 @@ func (s *Server) startPanelUpdate(w http.ResponseWriter, r *http.Request) {
 		Version string `json:"version"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if s.updater == nil {
-		writeError(w, http.StatusConflict, "这个面板不是用安装脚本安装的，不能在线更新")
+		writeErrorCode(w, http.StatusConflict, "update_unavailable", "这个面板不是用安装脚本安装的，不能在线更新")
 		return
 	}
 	latest, err := s.releases.Latest(r.Context())
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		s.logger.Error("checking latest panel release failed", "error", err)
+		writeErrorCode(w, http.StatusBadGateway, "update_check_failed", "无法检查面板最新版本，请稍后重试")
 		return
 	}
 	if request.Version != latest {
-		writeError(w, http.StatusConflict, "只能更新到最新版本 "+latest)
+		writeErrorCode(w, http.StatusConflict, "update_version_mismatch", "只能更新到最新版本 "+latest)
 		return
 	}
 	if !panelupdate.Newer(latest, buildinfo.Version) {
-		writeError(w, http.StatusConflict, "面板已是最新版本")
+		writeErrorCode(w, http.StatusConflict, "already_latest", "面板已是最新版本")
 		return
 	}
 	state, _, err := s.updater.Read(time.Now())
@@ -70,7 +71,7 @@ func (s *Server) startPanelUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if state.Busy() {
-		writeError(w, http.StatusConflict, "面板正在更新")
+		writeErrorCode(w, http.StatusConflict, "update_in_progress", "面板正在更新")
 		return
 	}
 	if err := s.updater.Start(latest); err != nil {

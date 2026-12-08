@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, PortolanApi, type ApiSession } from "../lib/api";
+import { formatApiError } from "../lib/errors";
 import type { Fleet, FleetIndex } from "../lib/fleet";
 import { applyOrder } from "../lib/order";
 
@@ -25,7 +26,7 @@ export const resourceNames: Record<Resource, string> = {
 };
 
 export function errorText(error: unknown) {
-  return error instanceof Error ? error.message : "操作失败，请重试";
+  return formatApiError(error);
 }
 
 export type Session = "checking" | "login" | "ready" | "error";

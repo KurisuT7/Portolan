@@ -263,6 +263,50 @@ export function CodeBlock({ value, label }: { value: string; label: string }) {
   );
 }
 
+export function DiagnosticNotice({
+  tone = "bad",
+  title,
+  code,
+  summary,
+  command,
+  commandLabel = "复制命令",
+  details,
+  detailsLabel = "查看技术详情",
+  action,
+  className,
+}: {
+  tone?: Tone;
+  title: ReactNode;
+  code?: string;
+  summary?: ReactNode;
+  command?: string;
+  commandLabel?: string;
+  details?: string;
+  detailsLabel?: string;
+  action?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`notice diagnostic-notice tone-${tone}${className ? ` ${className}` : ""}`} role="alert">
+      <div className="notice-body">
+        <div className="diagnostic-head">
+          <strong>{title}</strong>
+          {code && <span className="diagnostic-code">{code}</span>}
+        </div>
+        {summary && <p className="diagnostic-summary">{summary}</p>}
+        {command && <CodeBlock value={command} label={commandLabel} />}
+        {details && (
+          <details className="diagnostic-details">
+            <summary>{detailsLabel}</summary>
+            <pre>{details}</pre>
+          </details>
+        )}
+      </div>
+      {action}
+    </div>
+  );
+}
+
 type MenuItem = { label: string; onSelect: () => void };
 const menuItemHeight = 34;
 const menuPadding = 12;
