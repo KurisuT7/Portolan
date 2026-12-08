@@ -12,7 +12,10 @@ import (
 	"github.com/KurisuT7/Portolan/internal/store"
 )
 
-const maxBatchCreateNodes = 32
+const (
+	maxBatchCreateNodes = 32
+	maxBatchExportNodes = 256
+)
 
 func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 	nodes, err := s.store.ListNodes(r.Context())
@@ -351,6 +354,96 @@ func (s *Server) exportNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, client)
 }
 
+func (s *Server) exportNodes(w http.ResponseWriter, r *http.Request) {
+	var request exportNodesRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !request.Format.Valid() {
+		writeError(w, http.StatusBadRequest, "不支持的导出格式")
+		return
+	}
+	if len(request.NodeIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "至少选择一个节点")
+		return
+	}
+	if len(request.NodeIDs) > maxBatchExportNodes {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("单次最多导出 %d 个节点", maxBatchExportNodes))
+		return
+	}
+	seen := make(map[string]bool, len(request.NodeIDs))
+	for _, id := range request.NodeIDs {
+		if strings.TrimSpace(id) == "" {
+			writeError(w, http.StatusBadRequest, "节点 ID 不能为空")
+			return
+		}
+		if seen[id] {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("节点列表中包含重复的 ID：%s", id))
+			return
+		}
+		seen[id] = true
+	}
+
+	servers := make(map[string]model.Server)
+	items := make([]configgen.ExportItem, 0, len(request.NodeIDs))
+	preSkipped := make([]configgen.SkippedExport, 0)
+
+	for _, id := range request.NodeIDs {
+		node, err := s.store.GetNode(r.Context(), id)
+		if err != nil {
+			s.writeStoreError(w, err)
+			return
+		}
+		server, ok := servers[node.ServerID]
+		if !ok {
+			server, err = s.store.GetServer(r.Context(), node.ServerID)
+			if err != nil {
+				s.writeStoreError(w, err)
+				return
+			}
+			servers[node.ServerID] = server
+		}
+		address := strings.TrimSpace(server.Address)
+		if address == "" {
+			preSkipped = append(preSkipped, configgen.SkippedExport{
+				NodeID:   node.ID,
+				Name:     node.Name,
+				Protocol: node.Protocol,
+				Reason:   fmt.Sprintf("%s 的连接地址尚未识别", server.Name),
+			})
+			continue
+		}
+		port, mapped := server.PublicPort(address, node.ListenPort)
+		if !mapped {
+			preSkipped = append(preSkipped, configgen.SkippedExport{
+				NodeID:   node.ID,
+				Name:     node.Name,
+				Protocol: node.Protocol,
+				Reason:   fmt.Sprintf("端口 %d 不在 %s 的 NAT 端口映射内，无法经公网 IPv4 连接", node.ListenPort, server.Name),
+			})
+			continue
+		}
+		items = append(items, configgen.ExportItem{
+			Node:     node,
+			Endpoint: configgen.PublishedEndpoint{Address: address, Port: port, Name: node.Name},
+		})
+	}
+
+	batch, err := configgen.ExportBatch(request.Format, items)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(preSkipped) > 0 {
+		combined := make([]configgen.SkippedExport, 0, len(preSkipped)+len(batch.Skipped))
+		combined = append(combined, preSkipped...)
+		combined = append(combined, batch.Skipped...)
+		batch.Skipped = combined
+	}
+	writeJSON(w, http.StatusOK, batch)
+}
+
 // nodeSettings are the parameters an administrator chooses for a node. The
 // panel generates the credentials, so they are not part of it.
 type nodeSettings struct {
@@ -410,6 +503,11 @@ type updateNodeRequest struct {
 	nodeSettings
 	// RotateCredentials replaces every key, so existing client links stop working.
 	RotateCredentials bool `json:"rotate_credentials"`
+}
+
+type exportNodesRequest struct {
+	NodeIDs []string               `json:"node_ids"`
+	Format  configgen.ExportFormat `json:"format"`
 }
 
 type nodeView struct {

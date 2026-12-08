@@ -1,13 +1,14 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, ChevronDown, Link2, Pencil, Plus, Trash2, X } from "lucide-react";
-import { ApiError, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type ClientExport, type SavedNode } from "../lib/api";
+import { AlertTriangle, Check, ChevronDown, Download, Link2, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ApiError, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type BatchExportFormat, type BatchExportResponse, type ClientExport, type SavedNode } from "../lib/api";
 import { displayPort, publicPort, serverHost } from "../lib/endpoints";
 import { regionParts } from "../lib/fleet";
 import { hostRanges, natPortHint } from "../lib/nat";
 import {
   batchClientExports,
+  batchExportFormatOptions,
   buildNodeRequest,
   clientFormatChoices,
   clientFormatLabels,
@@ -52,21 +53,34 @@ export function NodesPage({ server }: { server?: string }) {
   const [query, setQuery] = useState("");
   const [protocol, setProtocol] = useState<Protocol | "all">("all");
   const [creating, setCreating] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [exportIds, setExportIds] = useState<string[] | null>(null);
   const needle = query.trim().toLowerCase();
   const rows = data.nodes.filter((node) =>
     (!server || node.server_id === server)
     && (protocol === "all" || node.protocol === protocol)
     && `${node.name} ${node.listen_port} ${displayPort(index.servers.get(node.server_id), node.listen_port) ?? ""} ${node.profile}`.toLowerCase().includes(needle));
   const filtered = !!(needle || server || protocol !== "all");
+  const visibleSelectedIds = rows.filter((node) => selectedIds.has(node.id)).map((node) => node.id);
   return (
     <>
       <PageHeader
         title="节点"
         meta={errors.nodes ? "节点数据未更新" : `${data.nodes.length} 个 · ${data.nodes.filter((node) => !node.managed).length} 个由 Agent 发现`}
         actions={
-          <button className="btn btn-primary" disabled={!data.servers.length || !!errors.nodes || !!errors.servers} onClick={() => setCreating(true)}>
-            <Plus size={16} />添加节点
-          </button>
+          <>
+            <button
+              className="btn"
+              disabled={!rows.length || !!errors.nodes}
+              onClick={() => setExportIds(visibleSelectedIds.length ? visibleSelectedIds : rows.map((node) => node.id))}
+            >
+              <Download size={16} />
+              {visibleSelectedIds.length ? `导出所选 (${visibleSelectedIds.length})` : "批量导出"}
+            </button>
+            <button className="btn btn-primary" disabled={!data.servers.length || !!errors.nodes || !!errors.servers} onClick={() => setCreating(true)}>
+              <Plus size={16} />添加节点
+            </button>
+          </>
         }
       />
       <div className="toolbar">
@@ -82,10 +96,20 @@ export function NodesPage({ server }: { server?: string }) {
           options={[{ value: "all", label: "全部" }, ...protocols.map((value) => ({ value, label: protocolLabels[value] }))]}
         />
       </div>
-      {rows.length ? <NodeList nodes={rows} grouped /> : (
+      {rows.length ? (
+        <NodeList
+          nodes={rows}
+          grouped
+          selectable
+          selectedIds={selectedIds}
+          onSelectionChange={setSelectedIds}
+          onExportSelected={(ids) => setExportIds(ids)}
+        />
+      ) : (
         <Empty>{errors.nodes ? "暂时无法读取节点。" : filtered ? "没有匹配的节点" : "还没有节点。添加节点，或等待 Agent 发现服务器上已有的服务。"}</Empty>
       )}
       {creating && <NodeForm serverId={server} onClose={() => setCreating(false)} />}
+      {exportIds && <BatchExportDialog nodeIds={exportIds} onClose={() => setExportIds(null)} />}
     </>
   );
 }
@@ -94,41 +118,171 @@ export function NodesPage({ server }: { server?: string }) {
 export function useNodeLink() {
   const { index } = useFleet();
   const [copied, setCopied] = useCopied();
-  const [fallback, setFallback] = useState<{ title: string; surge: boolean; value: string } | null>(null);
+  const [fallback, setFallback] = useState<{ title: string; formatLabel: string; value: string } | null>(null);
   async function copyLink(node: ApiNode, forward?: ApiForward, format?: ClientFormat) {
     const ingress = forward ? index.servers.get(forward.ingress_server_id) : undefined;
     const address = serverHost(ingress);
     const port = forward ? publicPort(ingress, address, forward.listen_port) : null;
     if (forward && port == null) return toast(`入口端口 ${forward.listen_port} 不在 NAT 端口映射内`, "bad");
     const endpoint = forward && port != null ? { address, port, name: node.name } : undefined;
-    const surge = format === "surge";
+    const formatLabel = format ? clientFormatLabels[format] : "节点链接";
     const request = api.exportNode(node.id, endpoint).then((client) => {
-      if (surge && !client.surge_line) throw new Error("Surge 不支持这个节点的加密方式");
-      return surge ? client.surge_line! : exportValue(client);
+      if (format === "surge") {
+        if (!client.surge_line) throw new Error("Surge 不支持这个节点的加密方式");
+        return client.surge_line;
+      }
+      if (format === "clash") {
+        if (!client.clash_yaml) throw new Error("Clash / Mihomo 不支持这个节点");
+        return client.clash_yaml;
+      }
+      if (format === "singbox") {
+        if (!client.singbox_json) throw new Error("sing-box 客户端不支持这个节点");
+        return client.singbox_json;
+      }
+      return exportValue(client);
     });
     try {
       await copyText(request);
       setCopied(forward?.id ?? node.id);
-      const what = surge ? " Surge 配置" : forward ? "客户端链接" : "节点链接";
+      const what = format && format !== "link" ? ` ${formatLabel}` : forward ? "客户端链接" : "节点链接";
       toast(forward ? `已复制经入口连接的${what}` : `已复制${what}`);
     } catch {
       try {
-        setFallback({ title: node.name, surge, value: await request });
+        setFallback({ title: node.name, formatLabel, value: await request });
       } catch (failure) {
         toast(errorText(failure), "bad");
       }
     }
   }
   const dialog: ReactNode = fallback && (
-    <Dialog title={fallback.surge ? "Surge 配置" : "节点链接"} onClose={() => setFallback(null)}>
+    <Dialog title={fallback.formatLabel} onClose={() => setFallback(null)} wide={fallback.formatLabel !== "节点链接"}>
       <div className="dialog-body">
         <p><strong>{fallback.title}</strong></p>
-        <CodeBlock value={fallback.value} label={fallback.surge ? "复制 Surge 配置" : "复制链接"} />
+        <CodeBlock value={fallback.value} label={`复制${fallback.formatLabel}`} />
         <p className="hint">包含连接密钥，请勿公开分享。</p>
       </div>
     </Dialog>
   );
   return { copyLink, copied, dialog };
+}
+
+export function BatchExportDialog({ nodeIds, title, onClose }: { nodeIds: string[]; title?: string; onClose: () => void }) {
+  const [format, setFormat] = useState<BatchExportFormat>("clash");
+  const idsKey = nodeIds.join("\0");
+  const requestKey = `${format}\0${idsKey}`;
+  const [state, setState] = useState<{ key: string; result: BatchExportResponse | null; error: string }>({
+    key: "",
+    result: null,
+    error: "",
+  });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const ids = idsKey ? idsKey.split("\0") : [];
+    api.exportNodes(ids, format, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) {
+          setState({ key: requestKey, result: response, error: "" });
+        }
+      })
+      .catch((failure) => {
+        if (!controller.signal.aborted) {
+          setState({ key: requestKey, result: null, error: errorText(failure) });
+        }
+      });
+    return () => controller.abort();
+  }, [idsKey, format, requestKey]);
+
+  const busy = state.key !== requestKey;
+  const result = busy ? null : state.result;
+  const error = busy ? "" : state.error;
+
+  function downloadFile() {
+    if (!result?.content) return;
+    const blob = new Blob([result.content], { type: result.mime_type || "text/plain; charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = result.filename;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <Dialog title={title ?? `批量导出节点（${nodeIds.length}）`} onClose={onClose} wide>
+      <div className="dialog-body">
+        <div className="export-modal-controls">
+          <Segmented
+            label="导出格式"
+            value={format}
+            options={batchExportFormatOptions}
+            onChange={setFormat}
+          />
+          {result && !busy && (
+            <span className="sub">
+              已导出 {result.exported} 个节点{result.skipped.length > 0 ? ` · 跳过 ${result.skipped.length} 个` : ""}
+            </span>
+          )}
+        </div>
+
+        {busy && (
+          <div className="export-loading">
+            <Spinner size={16} />
+            <span>正在生成导出配置…</span>
+          </div>
+        )}
+
+        <ErrorText>{error}</ErrorText>
+
+        {!busy && result && result.skipped.length > 0 && (
+          <div className="notice tone-warn export-skipped">
+            <AlertTriangle size={17} aria-hidden="true" />
+            <div className="notice-body">
+              <strong>以下 {result.skipped.length} 个节点已跳过</strong>
+              <ul>
+                {result.skipped.map((item) => (
+                  <li key={`${item.node_id}-${item.name}`}>
+                    <b>{item.name}</b>（{protocolLabels[item.protocol]}）：{item.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+
+        {!busy && result && (
+          result.content ? (
+            <div className="export-preview">
+              <CodeBlock value={result.content} label="复制导出内容" />
+            </div>
+          ) : (
+            <p className="hint">所选节点均不支持当前导出格式，请切换其他格式或检查 NAT 端口映射。</p>
+          )
+        )}
+
+        <p className="hint">导出内容包含连接密钥，请勿公开分享。</p>
+      </div>
+      <div className="dialog-footer">
+        <button type="button" className="btn" onClick={onClose}>关闭</button>
+        {result?.content && !busy && (
+          <CopyButton value={result.content} label="复制导出内容" className="btn">
+            复制内容
+          </CopyButton>
+        )}
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy || !result?.content}
+          onClick={downloadFile}
+        >
+          <Download size={15} />
+          {result?.filename ? `下载 ${result.filename}` : "下载文件"}
+        </button>
+      </div>
+    </Dialog>
+  );
 }
 
 // Copies the client configuration of node, through forward when given. A
@@ -176,12 +330,64 @@ function ClientExports({ name, client }: { name: string; client: ClientExport })
   );
 }
 
-export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped?: boolean }) {
+export function NodeList({
+  nodes,
+  grouped = false,
+  selectable = false,
+  selectedIds,
+  onSelectionChange,
+  onExportSelected,
+}: {
+  nodes: ApiNode[];
+  grouped?: boolean;
+  selectable?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onSelectionChange?: (next: Set<string>) => void;
+  onExportSelected?: (ids: string[]) => void;
+}) {
   const { data, errors, index, now, refresh } = useFleet();
   const link = useNodeLink();
   const [removing, setRemoving] = useState<ApiNode | null>(null);
   const [editing, setEditing] = useState<ApiNodeSettings | null>(null);
   const [opening, setOpening] = useState("");
+  const [internalSelected, setInternalSelected] = useState<Set<string>>(() => new Set());
+  const [localExportIds, setLocalExportIds] = useState<string[] | null>(null);
+
+  const activeSelected = selectedIds ?? internalSelected;
+  const setSelected = onSelectionChange ?? setInternalSelected;
+  const visibleIds = nodes.map((node) => node.id);
+  const selectedVisible = visibleIds.filter((id) => activeSelected.has(id));
+  const allVisibleSelected = visibleIds.length > 0 && selectedVisible.length === visibleIds.length;
+
+  function toggleOne(id: string) {
+    const next = new Set(activeSelected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelected(next);
+  }
+
+  function toggleAllVisible() {
+    const next = new Set(activeSelected);
+    if (allVisibleSelected) {
+      visibleIds.forEach((id) => next.delete(id));
+    } else {
+      visibleIds.forEach((id) => next.add(id));
+    }
+    setSelected(next);
+  }
+
+  function clearVisibleSelection() {
+    const next = new Set(activeSelected);
+    visibleIds.forEach((id) => next.delete(id));
+    setSelected(next);
+  }
+
+  function exportSelected() {
+    if (!selectedVisible.length) return;
+    if (onExportSelected) onExportSelected(selectedVisible);
+    else setLocalExportIds(selectedVisible);
+  }
+
   async function edit(node: ApiNode) {
     setOpening(node.id);
     try {
@@ -196,6 +402,20 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
   const dependents = (node: ApiNode) => data.forwards.filter((forward) => forward.target_node_id === node.id).length;
   return (
     <>
+      {selectable && selectedVisible.length > 0 && (
+        <div className="selection-bar" role="region" aria-label="批量操作">
+          <label className="check">
+            <input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} />
+            <span>已选 {selectedVisible.length} / {visibleIds.length} 个节点</span>
+          </label>
+          <div className="selection-actions">
+            <button type="button" className="btn btn-sm" onClick={clearVisibleSelection}>取消选择</button>
+            <button type="button" className="btn btn-sm btn-primary" disabled={!!errors.nodes} onClick={exportSelected}>
+              <Download size={14} />批量导出
+            </button>
+          </div>
+        </div>
+      )}
       <div className="stack-list">
         {groups.map((group) => {
           const server = index.servers.get(group.serverId);
@@ -220,8 +440,18 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
                   const counted = !errors.traffic && portsCounted(server);
                   const traffic = trafficOf(index.traffic, "node", node.id);
                   const port = displayPort(index.servers.get(node.server_id), node.listen_port);
+                  const checked = activeSelected.has(node.id);
                   return (
-                    <div className="node-row" key={node.id}>
+                    <div className={`node-row${selectable ? " is-selectable" : ""}${checked ? " is-selected" : ""}`} key={node.id}>
+                      {selectable && (
+                        <input
+                          type="checkbox"
+                          className="node-check"
+                          checked={checked}
+                          aria-label={`选择节点 ${node.name}`}
+                          onChange={() => toggleOne(node.id)}
+                        />
+                      )}
                       <ProtocolTag protocol={node.protocol} port={port ?? node.listen_port}
                         title={port != null && port !== node.listen_port ? `本机端口 ${node.listen_port}` : undefined} />
                       <div className="node-name">
@@ -258,6 +488,7 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
         })}
       </div>
       {link.dialog}
+      {localExportIds && <BatchExportDialog nodeIds={localExportIds} onClose={() => setLocalExportIds(null)} />}
       {editing && <NodeForm initial={editing} onClose={() => setEditing(null)} />}
       {removing && (
         <ConfirmDelete

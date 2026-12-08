@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUpCircle, ArrowUpDown, Check, Cpu, KeyRound, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { ArrowRight, ArrowUpCircle, ArrowUpDown, Check, Cpu, Download, KeyRound, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { agentUpdateState, agentUpdateSummary } from "../lib/agent";
 import type { ApiServer, CreateServerResponse } from "../lib/api";
 import { displayPort, serverHost } from "../lib/endpoints";
@@ -17,7 +17,7 @@ import { CoreDialog, CoreLine } from "./cores";
 import { api, errorText, useFleet } from "./data";
 import { navigate } from "./hooks";
 import { ForwardForm, RouteGrid } from "./forwards";
-import { NodeForm, NodeList } from "./nodes";
+import { BatchExportDialog, NodeForm, NodeList } from "./nodes";
 import { SortableGrid } from "./sortable";
 import { Rates, TrafficBreakdown, TrafficPanel } from "./traffic";
 import { Address, Badge, CodeBlock, ConfirmDelete, CopyButton, Dialog, Empty, ErrorText, Field, PageHeader, ProtocolTag, SearchInput, Section, Spinner, Status, toast } from "./ui";
@@ -172,7 +172,7 @@ function ServerCard({ server }: { server: ApiServer }) {
 
 export function ServerPage({ id }: { id: string }) {
   const { data, errors, index, now } = useFleet();
-  const [dialog, setDialog] = useState<"edit" | "install" | "delete" | "node" | "forward" | null>(null);
+  const [dialog, setDialog] = useState<"edit" | "install" | "delete" | "node" | "forward" | "export" | null>(null);
   const server = index.servers.get(id);
   if (!server) {
     return (
@@ -207,9 +207,18 @@ export function ServerPage({ id }: { id: string }) {
       <Section
         title="节点"
         count={nodes.length}
-        actions={<button className="btn btn-sm" disabled={unavailable} onClick={() => setDialog("node")}><Plus size={15} />添加节点</button>}
+        actions={
+          <div className="section-actions">
+            <button className="btn btn-sm" disabled={unavailable || !nodes.length} onClick={() => setDialog("export")}>
+              <Download size={15} />批量导出
+            </button>
+            <button className="btn btn-sm" disabled={unavailable} onClick={() => setDialog("node")}>
+              <Plus size={15} />添加节点
+            </button>
+          </div>
+        }
       >
-        {nodes.length ? <NodeList nodes={nodes} /> : <Empty>{errors.nodes ? "节点数据未更新。" : "还没有节点。Agent 发现的现有服务也会显示在这里。"}</Empty>}
+        {nodes.length ? <NodeList nodes={nodes} selectable /> : <Empty>{errors.nodes ? "节点数据未更新。" : "还没有节点。Agent 发现的现有服务也会显示在这里。"}</Empty>}
       </Section>
       <Section
         title="入口转发"
@@ -231,6 +240,13 @@ export function ServerPage({ id }: { id: string }) {
       {dialog === "edit" && <ServerForm server={server} onClose={() => setDialog(null)} />}
       {dialog === "install" && <InstallDialog server={server} onClose={() => setDialog(null)} />}
       {dialog === "node" && <NodeForm serverId={server.id} onClose={() => setDialog(null)} />}
+      {dialog === "export" && (
+        <BatchExportDialog
+          nodeIds={nodes.map((node) => node.id)}
+          title={`导出「${server.name}」的节点（${nodes.length}）`}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog === "forward" && <ForwardForm ingressId={server.id} onClose={() => setDialog(null)} />}
       {dialog === "delete" && (
         <ConfirmDelete

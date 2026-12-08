@@ -196,7 +196,31 @@ export type ApiJob = {
   finished_at?: string;
 };
 
-export type ClientExport = { uri?: string; surge_line?: string; name?: string };
+export type ClientExport = {
+  uri?: string;
+  surge_line?: string;
+  clash_yaml?: string;
+  singbox_json?: string;
+  name?: string;
+};
+
+export type BatchExportFormat = "clash" | "singbox" | "surge" | "uri";
+
+export type SkippedNodeExport = {
+  node_id: string;
+  name: string;
+  protocol: ApiNode["protocol"];
+  reason: string;
+};
+
+export type BatchExportResponse = {
+  format: BatchExportFormat;
+  filename: string;
+  mime_type: string;
+  content: string;
+  exported: number;
+  skipped: SkippedNodeExport[];
+};
 
 export type CoreName = "sing-box" | "realm";
 
@@ -496,6 +520,14 @@ export class PortolanApi {
   async exportNode(id: string, endpoint?: { address: string; port: number; name: string }) {
     const query = endpoint ? `?${new URLSearchParams({ address: endpoint.address, port: String(endpoint.port), name: endpoint.name })}` : "";
     return this.request<ClientExport>(`/api/v1/nodes/${encodeURIComponent(id)}/export${query}`);
+  }
+
+  async exportNodes(nodeIds: string[], format: BatchExportFormat, signal?: AbortSignal) {
+    return this.request<BatchExportResponse>("/api/v1/nodes/export", {
+      method: "POST",
+      body: JSON.stringify({ node_ids: nodeIds, format }),
+      signal,
+    });
   }
 
   async updateServer(id: string, payload: Record<string, unknown>) {

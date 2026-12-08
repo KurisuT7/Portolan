@@ -216,30 +216,67 @@ export function validateNodeDrafts(
   return null;
 }
 
-export type ClientFormat = "link" | "surge";
+export type ClientFormat = "link" | "surge" | "clash" | "singbox";
 
 export const clientFormatLabels: Record<ClientFormat, string> = {
   link: "链接",
   surge: "Surge 配置",
+  clash: "Clash / Mihomo YAML",
+  singbox: "sing-box JSON",
 };
+
+export const batchExportFormatOptions: ReadonlyArray<{ value: "clash" | "singbox" | "surge" | "uri"; label: string }> = [
+  { value: "clash", label: "Clash / Mihomo" },
+  { value: "singbox", label: "sing-box" },
+  { value: "surge", label: "Surge" },
+  { value: "uri", label: "URI 链接" },
+];
 
 // Surge implements every Shadowsocks method except this one.
 const surgeLacksMethod = "2022-blake3-chacha20-poly1305";
 
-// Shadowsocks exports both a share link and a Surge line; the other
-// protocols, and methods Surge lacks, have one form and offer no choice.
+// Reality and Shadowsocks export multiple client formats (links, Clash/Mihomo
+// YAML, sing-box JSON, and Surge where supported); Snell exports only Surge.
 export function clientFormatChoices(node: Pick<ApiNode, "protocol" | "profile">): ClientFormat[] {
+  if (node.protocol === "vless-reality") return ["link", "clash", "singbox"];
   if (node.protocol !== "shadowsocks") return [];
   const method = displayNodeProfile(node.protocol, node.profile).split("·")[0].trim();
-  return method === surgeLacksMethod ? [] : ["link", "surge"];
+  return method === surgeLacksMethod ? ["link", "clash", "singbox"] : ["link", "surge", "clash", "singbox"];
 }
 
 export function clientFormats(client: ClientExport) {
   const forms: { format: ClientFormat; value: string }[] = [
     { format: "link", value: client.uri ?? "" },
     { format: "surge", value: client.surge_line ?? "" },
+    { format: "clash", value: client.clash_yaml ?? "" },
+    { format: "singbox", value: client.singbox_json ?? "" },
   ];
   return forms.filter((form) => form.value);
+}
+
+function combineClashEntries(entries: string[]) {
+  const indented = entries.map((entry) =>
+    entry
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n"),
+  );
+  return `proxies:\n${indented.join("\n")}`;
+}
+
+function combineSingBoxConfigs(configs: string[]) {
+  const outbounds: unknown[] = [];
+  for (const raw of configs) {
+    try {
+      const parsed = JSON.parse(raw) as { outbounds?: unknown[] };
+      if (Array.isArray(parsed.outbounds)) {
+        outbounds.push(...parsed.outbounds);
+      }
+    } catch {
+      // Ignore malformed fragments.
+    }
+  }
+  return outbounds.length ? JSON.stringify({ outbounds }, null, 2) : "";
 }
 
 // Groups multi-node exports by format so incompatible client lines are never combined.
@@ -252,6 +289,17 @@ export function batchClientExports(clients: ReadonlyArray<ClientExport>) {
   const surgeLines = clients.map((client) => client.surge_line ?? "").filter(Boolean);
   if (surgeLines.length > 1) {
     groups.push({ format: "surge", label: `复制全部 Surge 配置（${surgeLines.length}）`, value: surgeLines.join("\n"), count: surgeLines.length });
+  }
+  const clashEntries = clients.map((client) => client.clash_yaml ?? "").filter(Boolean);
+  if (clashEntries.length > 1) {
+    groups.push({ format: "clash", label: `复制全部 Clash YAML（${clashEntries.length}）`, value: combineClashEntries(clashEntries), count: clashEntries.length });
+  }
+  const singBoxConfigs = clients.map((client) => client.singbox_json ?? "").filter(Boolean);
+  if (singBoxConfigs.length > 1) {
+    const combined = combineSingBoxConfigs(singBoxConfigs);
+    if (combined) {
+      groups.push({ format: "singbox", label: `复制全部 sing-box JSON（${singBoxConfigs.length}）`, value: combined, count: singBoxConfigs.length });
+    }
   }
   return groups;
 }

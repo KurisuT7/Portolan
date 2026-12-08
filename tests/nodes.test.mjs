@@ -61,17 +61,23 @@ test("editing starts from the stored settings", () => {
   assert.equal(plain.allowUnsafe, true);
 });
 
-test("client exports list the share link before the Surge line", () => {
-  const both = clientFormats({ uri: "ss://YWVzLTI1Ni1nY206c2VjcmV0@203.0.113.9:8388#edge", surge_line: 'edge = ss, 203.0.113.9, 8388, encrypt-method=aes-256-gcm, password="secret", udp-relay=true' });
-  assert.deepEqual(both.map((form) => form.format), ["link", "surge"]);
+test("client exports list the share link before Surge, Clash, and sing-box", () => {
+  const all = clientFormats({
+    uri: "ss://YWVzLTI1Ni1nY206c2VjcmV0@203.0.113.9:8388#edge",
+    surge_line: 'edge = ss, 203.0.113.9, 8388, encrypt-method=aes-256-gcm, password="secret", udp-relay=true',
+    clash_yaml: '- name: "edge"\n  type: ss',
+    singbox_json: '{"outbounds":[{"type":"shadowsocks","tag":"edge"}]}',
+  });
+  assert.deepEqual(all.map((form) => form.format), ["link", "surge", "clash", "singbox"]);
   assert.deepEqual(clientFormats({ surge_line: "Snell = snell, 203.0.113.9, 6160, psk=correct-horse-battery, version=6" }).map((form) => form.format), ["surge"]);
   assert.deepEqual(clientFormats({}), []);
 });
 
-test("only Shadowsocks methods Surge implements offer a choice of form", () => {
-  assert.deepEqual(clientFormatChoices({ protocol: "shadowsocks", profile: "2022-blake3-aes-128-gcm · ShadowTLS" }), ["link", "surge"]);
-  assert.deepEqual(clientFormatChoices({ protocol: "shadowsocks", profile: "外部 · aes-256-gcm" }), ["link", "surge"]);
-  assert.deepEqual(clientFormatChoices({ protocol: "shadowsocks", profile: "2022-blake3-chacha20-poly1305" }), []);
+test("format choices expose Clash and sing-box for Reality and Shadowsocks, while Snell stays Surge-only", () => {
+  assert.deepEqual(clientFormatChoices({ protocol: "vless-reality", profile: "REALITY · xtls-rprx-vision" }), ["link", "clash", "singbox"]);
+  assert.deepEqual(clientFormatChoices({ protocol: "shadowsocks", profile: "2022-blake3-aes-128-gcm · ShadowTLS" }), ["link", "surge", "clash", "singbox"]);
+  assert.deepEqual(clientFormatChoices({ protocol: "shadowsocks", profile: "外部 · aes-256-gcm" }), ["link", "surge", "clash", "singbox"]);
+  assert.deepEqual(clientFormatChoices({ protocol: "shadowsocks", profile: "2022-blake3-chacha20-poly1305" }), ["link", "clash", "singbox"]);
   assert.deepEqual(clientFormatChoices({ protocol: "snell", profile: "Snell v6" }), []);
 });
 
@@ -138,4 +144,25 @@ test("batchClientExports keeps links and Surge lines separated and skips singlet
     { format: "link", label: "复制全部链接（2）", value: `${reality.uri}\n${ss.uri}`, count: 2 },
     { format: "surge", label: "复制全部 Surge 配置（2）", value: `${ss.surge_line}\n${snell.surge_line}`, count: 2 },
   ]);
+
+  const structured = batchClientExports([
+    {
+      uri: reality.uri,
+      clash_yaml: '- name: "r"\n  type: vless',
+      singbox_json: JSON.stringify({ outbounds: [{ type: "vless", tag: "r" }] }),
+    },
+    {
+      uri: ss.uri,
+      clash_yaml: '- name: "s"\n  type: ss',
+      singbox_json: JSON.stringify({ outbounds: [{ type: "shadowsocks", tag: "s" }] }),
+    },
+  ]);
+  assert.deepEqual(structured.map((item) => item.format), ["link", "clash", "singbox"]);
+  assert.equal(structured[1].value, 'proxies:\n  - name: "r"\n    type: vless\n  - name: "s"\n    type: ss');
+  assert.deepEqual(JSON.parse(structured[2].value), {
+    outbounds: [
+      { type: "vless", tag: "r" },
+      { type: "shadowsocks", tag: "s" },
+    ],
+  });
 });

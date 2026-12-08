@@ -139,4 +139,133 @@ func TestShadowTLSExports(t *testing.T) {
 	if export.SurgeLine != "Snell = snell, 203.0.113.9, 443, psk=correct-horse-battery, version=5, shadow-tls-password=stls-Password_1, shadow-tls-sni=aws.amazon.com, shadow-tls-version=3" {
 		t.Fatalf("Surge line = %q", export.SurgeLine)
 	}
+	if export.ClashYAML != "" || export.SingBoxJSON != "" {
+		t.Fatalf("Snell should not emit Clash YAML or sing-box JSON: clash=%q singbox=%q", export.ClashYAML, export.SingBoxJSON)
+	}
+}
+
+func TestClashAndSingBoxClientExports(t *testing.T) {
+	privateKey, publicKey, err := RealityKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reality := model.Node{
+		ID: "r1", Name: "Tokyo: \"edge\"\ninjected: true", Protocol: model.ProtocolReality, ListenPort: 443,
+		Reality: &model.RealitySpec{
+			UUID: "6d1f0d6e-2f1c-4c55-9b5f-6a0c1e7b8f10", Flow: "xtls-rprx-vision",
+			HandshakeServer: "aws.amazon.com", HandshakePort: 443, ServerName: "aws.amazon.com",
+			PrivateKey: privateKey, PublicKey: publicKey, ShortIDs: []string{"0123456789abcdef"},
+			Fingerprint: "chrome", Transport: "tcp",
+		},
+	}
+	export, err := ExportClient(reality, PublishedEndpoint{Address: "203.0.113.9", Port: 443, Name: reality.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(export.ClashYAML, `- name: "Tokyo: \"edge\"\ninjected: true"`) {
+		t.Fatalf("Clash YAML did not escape special characters in node name:\n%s", export.ClashYAML)
+	}
+	if !strings.Contains(export.ClashYAML, "  type: vless\n") || !strings.Contains(export.ClashYAML, "  flow: \"xtls-rprx-vision\"\n") {
+		t.Fatalf("unexpected Reality Clash YAML:\n%s", export.ClashYAML)
+	}
+	if !strings.Contains(export.SingBoxJSON, `"type": "vless"`) || !strings.Contains(export.SingBoxJSON, `"reality": {`) {
+		t.Fatalf("unexpected Reality sing-box JSON:\n%s", export.SingBoxJSON)
+	}
+
+	stls := &model.ShadowTLSSpec{Password: "stls-Pass\"1", HandshakeServer: "aws.amazon.com", HandshakePort: 443}
+	ss := model.Node{
+		ID: "s1", Name: "SG ShadowTLS", Protocol: model.ProtocolShadowsocks, ListenPort: 443, ShadowTLS: stls,
+		SS: &model.SSSpec{Method: "2022-blake3-aes-128-gcm", Password: "8JCsPssfgS8tiRwiMlhARg=="},
+	}
+	ssExport, err := ExportClient(ss, PublishedEndpoint{Address: "203.0.113.10", Port: 443, Name: ss.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{
+		`plugin: "shadow-tls"`,
+		`plugin-opts:`,
+		`host: "aws.amazon.com"`,
+		`password: "stls-Pass\"1"`,
+		`version: 3`,
+	} {
+		if !strings.Contains(ssExport.ClashYAML, needle) {
+			t.Fatalf("ShadowTLS Clash YAML missing %q:\n%s", needle, ssExport.ClashYAML)
+		}
+	}
+	if !strings.Contains(ssExport.SingBoxJSON, `"type": "shadowtls"`) || !strings.Contains(ssExport.SingBoxJSON, `"detour": "SG ShadowTLS-shadowtls"`) {
+		t.Fatalf("ShadowTLS sing-box JSON missing paired detour outbound:\n%s", ssExport.SingBoxJSON)
+	}
+}
+
+func TestExportBatchFormatsSkipsAndDeduplicatesNames(t *testing.T) {
+	privateKey, publicKey, err := RealityKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []ExportItem{
+		{
+			Node: model.Node{
+				ID: "r1", Name: "Edge", Protocol: model.ProtocolReality, ListenPort: 443,
+				Reality: &model.RealitySpec{
+					UUID: "6d1f0d6e-2f1c-4c55-9b5f-6a0c1e7b8f10", HandshakeServer: "aws.amazon.com", HandshakePort: 443,
+					ServerName: "aws.amazon.com", PrivateKey: privateKey, PublicKey: publicKey,
+					ShortIDs: []string{"0123456789abcdef"}, Fingerprint: "chrome", Transport: "tcp",
+				},
+			},
+			Endpoint: PublishedEndpoint{Address: "203.0.113.9", Port: 443, Name: "Edge"},
+		},
+		{
+			Node: model.Node{
+				ID: "s1", Name: "Edge", Protocol: model.ProtocolShadowsocks, ListenPort: 8443,
+				SS:        &model.SSSpec{Method: "aes-256-gcm", Password: "secret"},
+				ShadowTLS: &model.ShadowTLSSpec{Password: "stls-pass", HandshakeServer: "aws.amazon.com", HandshakePort: 443},
+			},
+			Endpoint: PublishedEndpoint{Address: "203.0.113.10", Port: 8443, Name: "Edge"},
+		},
+		{
+			Node: model.Node{
+				ID: "sn1", Name: "Snell Node", Protocol: model.ProtocolSnell, ListenPort: 6160,
+				Snell: &model.SnellSpec{Version: 6, PSK: "correct-horse-battery", Mode: "default"},
+			},
+			Endpoint: PublishedEndpoint{Address: "203.0.113.11", Port: 6160, Name: "Snell Node"},
+		},
+	}
+
+	clash, err := ExportBatch(ExportFormatClash, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clash.Exported != 2 || len(clash.Skipped) != 1 || clash.Skipped[0].NodeID != "sn1" {
+		t.Fatalf("unexpected Clash batch summary: exported=%d skipped=%+v", clash.Exported, clash.Skipped)
+	}
+	if !strings.HasPrefix(clash.Content, "proxies:\n") || !strings.Contains(clash.Content, `name: "Edge (2)"`) {
+		t.Fatalf("unexpected Clash batch content:\n%s", clash.Content)
+	}
+
+	singbox, err := ExportBatch(ExportFormatSingBox, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if singbox.Exported != 2 || len(singbox.Skipped) != 1 || singbox.Skipped[0].NodeID != "sn1" {
+		t.Fatalf("unexpected sing-box batch summary: exported=%d skipped=%+v", singbox.Exported, singbox.Skipped)
+	}
+	if !strings.Contains(singbox.Content, `"tag": "Edge (2)"`) || !strings.Contains(singbox.Content, `"detour": "Edge (2)-shadowtls"`) {
+		t.Fatalf("unexpected sing-box batch content:\n%s", singbox.Content)
+	}
+
+	surge, err := ExportBatch(ExportFormatSurge, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if surge.Exported != 2 || len(surge.Skipped) != 1 || surge.Skipped[0].NodeID != "r1" {
+		t.Fatalf("unexpected Surge batch summary: exported=%d skipped=%+v", surge.Exported, surge.Skipped)
+	}
+
+	uris, err := ExportBatch(ExportFormatURI, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uris.Exported != 2 || len(uris.Skipped) != 1 || uris.Skipped[0].NodeID != "sn1" {
+		t.Fatalf("unexpected URI batch summary: exported=%d skipped=%+v", uris.Exported, uris.Skipped)
+	}
 }
