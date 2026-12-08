@@ -5,6 +5,7 @@ import { ArrowUpCircle } from "lucide-react";
 import { ApiError, type ApiPanelUpdate } from "../lib/api";
 import { imageTag, panelUpdateView, releaseNotesUrl, updateOutcome, type PanelUpdateView } from "../lib/update";
 import { api, errorText } from "./data";
+import { PreUpgradeBackup } from "./backup";
 import { CodeBlock, Dialog, ErrorText, Spinner, toast } from "./ui";
 
 // Remembers the release this tab asked for, so the outcome can be shown after the restart signs everyone out.
@@ -170,9 +171,11 @@ const phaseText: Record<UpdatePhase, string> = {
 export function PanelUpdateDialog({ control, onClose }: { control: PanelUpdateControl; onClose: () => void }) {
   const { status, view, phase } = control;
   const [busy, setBusy] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
   const [error, setError] = useState("");
   if (view.kind === "current" || !status) return null;
   const current = status.current;
+  const locked = busy || backupBusy;
   async function start(version: string) {
     setBusy(true);
     setError("");
@@ -186,7 +189,7 @@ export function PanelUpdateDialog({ control, onClose }: { control: PanelUpdateCo
   }
   const notes = <a className="text-link" href={releaseNotesUrl(view.target)} target="_blank" rel="noreferrer">更新说明</a>;
   return (
-    <Dialog title="更新面板" onClose={onClose} busy={busy}>
+    <Dialog title="更新面板" onClose={onClose} busy={locked}>
       <div className="dialog-body">
         <div className="update-versions">
           <span className="mono">{current}</span>
@@ -218,12 +221,13 @@ export function PanelUpdateDialog({ control, onClose }: { control: PanelUpdateCo
         ) : (
           <p>按部署面板时的方式升级，步骤见{notes}。</p>
         )}
+        {view.kind === "available" && <PreUpgradeBackup disabled={busy} onBusyChange={setBackupBusy} />}
         <ErrorText>{error}</ErrorText>
       </div>
       <div className="dialog-footer">
-        <button type="button" className="btn" disabled={busy} onClick={onClose}>{view.kind === "available" && view.method === "updater" ? "取消" : "关闭"}</button>
+        <button type="button" className="btn" disabled={locked} onClick={onClose}>{view.kind === "available" && view.method === "updater" ? "取消" : "关闭"}</button>
         {view.kind === "available" && view.method === "updater" && (
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void start(view.target)}>
+          <button type="button" className="btn btn-primary" disabled={locked} onClick={() => void start(view.target)}>
             {busy && <Spinner size={15} />}
             {view.failedFrom ? "重试" : `更新到 ${view.target}`}
           </button>

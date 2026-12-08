@@ -17,6 +17,7 @@ import { ForwardForm, ForwardsPage } from "./forwards";
 import { ForwardPage } from "./forward";
 import { CommandPalette, type PaletteAction } from "./palette";
 import { ThemeMenu, useThemeSync } from "./theme";
+import { BackupDialog } from "./backup";
 import { CheckUpdateButton, PanelUpdateButton, PanelUpdateDialog, usePanelUpdate, type PanelUpdateControl } from "./update";
 
 const tabs: Array<{ label: string; route: Route; pages: Route["page"][] }> = [
@@ -253,9 +254,10 @@ function Shell({ control }: { control: ConsoleControl }) {
   );
   const [palette, setPalette] = useState(false);
   const [security, setSecurity] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
   const panelUpdate = usePanelUpdate();
   const [updating, setUpdating] = useState(false);
-  const [creating, setCreating] = useState<PaletteAction | null>(null);
+  const [creating, setCreating] = useState<Exclude<PaletteAction, "backup"> | null>(null);
   const pageKey = "id" in route ? `${route.page}:${route.id}` : route.page;
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -293,6 +295,7 @@ function Shell({ control }: { control: ConsoleControl }) {
           </main>
           <footer className="footer">
             <span>Portolan {version}</span>
+            <button type="button" className="footer-link" onClick={() => setBackupOpen(true)}>备份数据库</button>
             {panelUpdate.view.kind === "available" && (
               <button className="footer-link" onClick={() => setUpdating(true)}>有新版本 {panelUpdate.view.target}</button>
             )}
@@ -300,8 +303,17 @@ function Shell({ control }: { control: ConsoleControl }) {
             {control.info?.geoip_provider === "dbip" && <a href="https://db-ip.com" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a>}
           </footer>
           {security && <SecurityDialog control={control} onClose={() => setSecurity(false)} />}
+          {backupOpen && <BackupDialog onClose={() => setBackupOpen(false)} />}
           {updating && <PanelUpdateDialog control={panelUpdate} onClose={() => setUpdating(false)} />}
-          {palette && <CommandPalette onClose={() => setPalette(false)} onAction={setCreating} />}
+          {palette && (
+            <CommandPalette
+              onClose={() => setPalette(false)}
+              onAction={(action) => {
+                if (action === "backup") setBackupOpen(true);
+                else setCreating(action);
+              }}
+            />
+          )}
           {creating === "server" && <ServerForm onClose={() => setCreating(null)} />}
           {creating === "node" && data.servers.length > 0 && <NodeForm onClose={() => setCreating(null)} />}
           {creating === "forward" && data.servers.length > 0 && <ForwardForm onClose={() => setCreating(null)} />}

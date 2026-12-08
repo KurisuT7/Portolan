@@ -226,7 +226,7 @@ userdel portolan
 
 面板备份需要同时保存：
 
-- 数据库：停止面板后复制 `portolan.db`（以及存在时的 `portolan.db-wal`），或者在运行中用
+- 数据库：可在控制台页脚、命令面板或更新弹窗直接下载一致的 SQLite 快照，或在面板主机上停止面板后复制 `portolan.db`（以及存在时的 `portolan.db-wal`），或在运行中用
   `sqlite3 /var/lib/portolan-panel/portolan.db ".backup /path/to/portolan.db"` 生成一致的副本；
 - `panel.env`，尤其是 `PORTOLAN_MASTER_KEY`。
 

@@ -410,6 +410,46 @@ export class PortolanApi {
     return this.request<{ pending: string }>("/api/v1/panel/update", { method: "POST", body: JSON.stringify({ version }) }, true, 20_000);
   }
 
+  async downloadBackup(signal?: AbortSignal): Promise<{ filename: string; size: number }> {
+    const headers = new Headers();
+    if (this.csrf) headers.set("X-CSRF-Token", this.csrf);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 180_000);
+    try {
+      const response = await fetch("/api/v1/panel/backup", {
+        method: "POST",
+        headers,
+        credentials: "same-origin",
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+      });
+      if (!response.ok) {
+        let message = `请求失败（${response.status}）`;
+        let code = "";
+        let retryAfter = 0;
+        try {
+          const body = (await response.json()) as { error?: string; code?: string; retry_after?: number };
+          if (body.error) message = body.error;
+          code = body.code ?? "";
+          retryAfter = body.retry_after ?? 0;
+        } catch (error) {
+          if (controller.signal.aborted || signal?.aborted) throw error;
+        }
+        throw new ApiError(response.status, message, code, retryAfter);
+      }
+      const blob = await response.blob();
+      const filename = parseAttachmentFilename(response.headers.get("Content-Disposition")) || defaultBackupFilename();
+      triggerBlobDownload(blob, filename);
+      return { filename, size: blob.size };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (error instanceof ApiError) throw error;
+      if (controller.signal.aborted) throw new ApiError(0, "连接超时，请重试");
+      throw new ApiError(0, "无法连接面板，请稍后重试");
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+
   // The running panel version; readable without a session, so it answers while a restarted panel has no sessions.
   async health(signal?: AbortSignal) {
     return this.request<{ version: string }>("/healthz", { signal }, false, 5_000);
@@ -567,4 +607,32 @@ export class PortolanApi {
       window.clearTimeout(timeout);
     }
   }
+}
+
+export function parseAttachmentFilename(header: string | null) {
+  if (!header) return "";
+  const quoted = /filename="([^"]+)"/i.exec(header);
+  if (quoted?.[1]) return quoted[1].trim();
+  const bare = /filename=([^;\s]+)/i.exec(header);
+  return bare?.[1]?.trim() ?? "";
+}
+
+function defaultBackupFilename(now = new Date()) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
+  return `portolan-backup-${stamp}.db`;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") return;
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
 }

@@ -28,6 +28,7 @@ var (
 type Store struct {
 	wakeMu  sync.Mutex
 	waiters map[string]map[chan struct{}]struct{}
+	path    string
 	db      *sql.DB
 	vault   *vault.Vault
 }
@@ -105,7 +106,7 @@ func Open(path string, secretVault *vault.Vault) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	store := &Store{db: db, vault: secretVault}
+	store := &Store{path: path, db: db, vault: secretVault}
 	if err := store.migrate(context.Background()); err != nil {
 		db.Close()
 		return nil, err

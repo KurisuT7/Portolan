@@ -43,6 +43,7 @@ type Server struct {
 	deployment         string
 	web                http.Handler
 	cloudflareWarnOnce sync.Once
+	backupMu           sync.Mutex
 }
 
 type Config struct {
@@ -157,6 +158,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/agent-updates", s.withAdmin(s.rolloutAgent))
 	mux.HandleFunc("GET /api/v1/panel/update", s.withAdmin(s.panelUpdate))
 	mux.HandleFunc("POST /api/v1/panel/update", s.withAdmin(s.startPanelUpdate))
+	mux.HandleFunc("POST /api/v1/panel/backup", s.withAdmin(s.panelBackup))
 	mux.HandleFunc("POST /api/v1/agent/enroll", s.enrollAgent)
 	mux.HandleFunc("GET /api/v1/agent/bootstrap/{token}", s.agentBootstrap)
 	mux.HandleFunc("GET /api/v1/agent/downloads/{token}/{name}", s.agentDownload)

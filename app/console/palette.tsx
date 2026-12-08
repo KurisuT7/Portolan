@@ -8,7 +8,7 @@ import type { Route } from "../lib/routing";
 import { useFleet } from "./data";
 import { navigate } from "./hooks";
 
-export type PaletteAction = "server" | "node" | "forward";
+export type PaletteAction = "server" | "node" | "forward" | "backup";
 type Item = { key: string; group: string; label: string; hint?: string; run: () => void };
 
 export function CommandPalette({ onClose, onAction }: { onClose: () => void; onAction: (action: PaletteAction) => void }) {
@@ -28,6 +28,7 @@ export function CommandPalette({ onClose, onAction }: { onClose: () => void; onA
       { key: "a:server", group: "操作", label: "添加服务器", run: () => onAction("server") },
       { key: "a:node", group: "操作", label: "添加节点", run: () => onAction("node") },
       { key: "a:forward", group: "操作", label: "添加转发", run: () => onAction("forward") },
+      { key: "a:backup", group: "操作", label: "备份数据库", hint: "导出 SQLite 快照", run: () => onAction("backup") },
       ...data.servers.map((server) => ({ key: `s:${server.id}`, group: "服务器", label: server.name, hint: serverHost(server) || server.region, run: go({ page: "server", id: server.id }) })),
       ...data.forwards.map((forward) => ({
         key: `f:${forward.id}`,

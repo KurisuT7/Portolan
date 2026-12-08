@@ -114,3 +114,37 @@ test("authentication failures preserve HTTP status for the login gate", async (t
     (error) => error instanceof ApiError && error.status === 401,
   );
 });
+
+test("downloadBackup posts with CSRF token, extracts attachment filename, and surfaces conflict errors", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, init });
+    if (url === "/api/v1/session") return Response.json({ csrf_token: "backup-csrf" });
+    if (calls.length === 2) {
+      return new Response(new Uint8Array([83, 81, 76, 105, 116, 101]), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.sqlite3",
+          "Content-Disposition": 'attachment; filename="portolan-backup-20261208-081814Z.db"',
+        },
+      });
+    }
+    return Response.json({ error: "已有数据库备份正在导出，请稍后再试" }, { status: 409 });
+  });
+
+  const api = new PortolanApi();
+  await api.login("test-admin-token");
+
+  const result = await api.downloadBackup();
+  assert.equal(calls[1].url, "/api/v1/panel/backup");
+  assert.equal(calls[1].init.method, "POST");
+  assert.equal(calls[1].init.credentials, "same-origin");
+  assert.equal(new Headers(calls[1].init.headers).get("X-CSRF-Token"), "backup-csrf");
+  assert.equal(result.filename, "portolan-backup-20261208-081814Z.db");
+  assert.equal(result.size, 6);
+
+  await assert.rejects(
+    api.downloadBackup(),
+    (error) => error instanceof ApiError && error.status === 409 && /正在导出/.test(error.message),
+  );
+});
