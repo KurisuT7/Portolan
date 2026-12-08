@@ -30,7 +30,7 @@ import { configurationState, serverState, singBoxUnit, unitState } from "../lib/
 import { cycleWord, formatBytes, portsCounted, totalBytes, trafficOf } from "../lib/traffic";
 import { api, errorText, useFleet } from "./data";
 import { navigate } from "./hooks";
-import { CodeBlock, ConfirmDelete, CopyButton, copyText, Dialog, Empty, ErrorText, Field, MenuButton, PageHeader, ProtocolTag, SearchInput, Segmented, Spinner, Status, toast, useCopied } from "./ui";
+import { CodeBlock, ConfirmDelete, CopyButton, copyText, Dialog, DialogCancelButton, DialogGuard, Empty, ErrorText, Field, MenuButton, PageHeader, ProtocolTag, SearchInput, Segmented, Spinner, Status, toast, useCopied } from "./ui";
 
 type Protocol = ApiNode["protocol"];
 const protocols = nodeProtocols;
@@ -670,6 +670,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
   const [createdResult, setCreatedResult] = useState<CreatedResult | null>(null);
   const [saved, setSaved] = useState<(SavedNode & { name: string; port: number }) | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const nextDraftKey = useRef(2);
   const scrollToKey = useRef<string | null>(null);
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
@@ -690,6 +691,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
   ]);
 
   function updateDraft(draftIndex: number, patch: Partial<NodeDraft>) {
+    setDirty(true);
     setDrafts((current) => current.map((item, position) => (position === draftIndex ? { ...item, ...patch } : item)));
     setError("");
     setErrorIndex(null);
@@ -697,6 +699,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
 
   function addDraft() {
     if (drafts.length >= maxBatchNodes) return;
+    setDirty(true);
     const key = `draft-${nextDraftKey.current++}`;
     scrollToKey.current = key;
     setDrafts((current) => [...current, createNodeDraft(key, nextDraftProtocol(current))]);
@@ -706,6 +709,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
 
   function removeDraft(draftIndex: number) {
     if (drafts.length <= 1) return;
+    setDirty(true);
     setDrafts((current) => current.filter((_, position) => position !== draftIndex));
     setError("");
     setErrorIndex(null);
@@ -840,8 +844,8 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
     : undefined;
 
   return (
-    <Dialog title={initial ? "编辑节点" : "添加节点"} onClose={onClose} busy={busy} wide>
-      <form onSubmit={submit}>
+    <Dialog title={initial ? "编辑节点" : "添加节点"} onClose={onClose} busy={busy} dirty={dirty && !uncertain} wide>
+      <form onSubmit={submit} onChange={() => setDirty(true)}>
         <fieldset className="dialog-body form" disabled={busy || uncertain}>
           <Field label="服务器" hint={serverNatHint}>
             <select
@@ -925,8 +929,9 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
 
           <ErrorText>{error}</ErrorText>
         </fieldset>
+        <DialogGuard />
         <div className="dialog-footer">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>{uncertain ? "关闭" : "取消"}</button>
+          <DialogCancelButton disabled={busy}>{uncertain ? "关闭" : "取消"}</DialogCancelButton>
           {!uncertain && (
             <button type="submit" className="btn btn-primary" disabled={busy || !serverId}>
               {busy && <Spinner size={15} />}
