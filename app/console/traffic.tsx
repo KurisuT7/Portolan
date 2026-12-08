@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, RefreshCw } from "lucide-react";
 import type { ApiTrafficItem, ApiTrafficPoint, TrafficKind, TrafficRange } from "../lib/api";
 import { serverState } from "../lib/status";
 import { axisLabel, byteParts, byteScale, cycleDays, cycleWord, formatBytes, formatRate, periodLabel, portErrorText, portsCounted, seriesTotal, totalBytes, trafficOf } from "../lib/traffic";
-import { sampleIndexAt } from "../lib/quality";
 import { api, errorText, useFleet } from "./data";
+import { useInteractiveChart } from "./hooks";
 import { Segmented, Spinner } from "./ui";
 
 const ranges = (cycles: boolean): ReadonlyArray<{ value: TrafficRange; label: string }> => [
@@ -134,37 +134,20 @@ export function TrafficChart({ points, range, selected, onSelect }: {
   selected: number | null;
   onSelect: (index: number | null) => void;
 }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)));
-    observer.observe(box.current!);
-    return () => observer.disconnect();
-  }, []);
   const count = points.length;
-  const plotWidth = Math.max(0, width - pad.left - pad.right);
-  const bucket = count ? plotWidth / count : 0;
+  const { box, width, plotWidth, bucket, active, sliderProps } = useInteractiveChart({
+    count,
+    selected,
+    onSelect,
+    padLeft: pad.left,
+    padRight: pad.right,
+  });
   const gap = Math.min(4, bucket * 0.25);
   const scale = byteScale(Math.max(0, ...points.map((point) => point.rx_bytes + point.tx_bytes)));
   const y = (bytes: number) => pad.top + plotHeight - (bytes / (scale.maximum * scale.divisor)) * plotHeight;
   const empty = points.every((point) => point.rx_bytes + point.tx_bytes === 0);
   const labels = width < 520 ? 3 : 5;
-  const active = selected != null && selected < count ? selected : null;
   const described = points[active ?? count - 1];
-
-  function inspect(event: PointerEvent<SVGSVGElement>) {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    onSelect(sampleIndexAt((event.clientX - bounds.left - pad.left) / Math.max(1, plotWidth), count));
-  }
-  function keyboard(event: KeyboardEvent<SVGSVGElement>) {
-    const moves: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1 };
-    if (!count || !(event.key in moves || event.key === "Home" || event.key === "End")) return;
-    event.preventDefault();
-    const current = active ?? count - 1;
-    if (event.key === "Home") onSelect(0);
-    else if (event.key === "End") onSelect(count - 1);
-    else onSelect(Math.min(count - 1, Math.max(0, current + moves[event.key])));
-  }
 
   return (
     <div className="chart traffic-chart" ref={box}>
@@ -172,18 +155,9 @@ export function TrafficChart({ points, range, selected, onSelect }: {
         <svg
           width={width}
           height={height}
-          role="slider"
-          tabIndex={0}
+          {...sliderProps}
           aria-label="流量历史，方向键选择时段"
-          aria-valuemin={0}
-          aria-valuemax={Math.max(0, count - 1)}
-          aria-valuenow={active ?? Math.max(0, count - 1)}
           aria-valuetext={described ? `${periodLabel(range, described)} ${formatBytes(described.rx_bytes + described.tx_bytes)}` : "无数据"}
-          onPointerMove={inspect}
-          onPointerDown={inspect}
-          onPointerLeave={() => onSelect(null)}
-          onKeyDown={keyboard}
-          onBlur={() => onSelect(null)}
         >
           {Array.from({ length: scale.intervals + 1 }, (_, position) => {
             const value = position * scale.step;

@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { ApiForwardProbeHistory } from "../lib/api";
-import { chartScale, formatProbeWindow, getProbePointWindow, hasLatency, latencyRuns, latencySegments, probeStatusLabel, sampleIndexAt } from "../lib/quality";
+import { chartScale, formatProbeWindow, getProbePointWindow, hasLatency, latencyRuns, latencySegments, probeStatusLabel } from "../lib/quality";
+import { useInteractiveChart } from "./hooks";
 
 const height = 236;
 const pad = { top: 24, right: 10, bottom: 46, left: 46 };
@@ -14,18 +14,15 @@ export function LatencyChart({ history, selected, onSelect }: {
   selected: number | null;
   onSelect: (index: number | null) => void;
 }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)));
-    observer.observe(box.current!);
-    return () => observer.disconnect();
-  }, []);
-
   const points = history.points;
   const count = points.length;
-  const plotWidth = Math.max(0, width - pad.left - pad.right);
-  const bucket = count ? plotWidth / count : 0;
+  const { box, width, plotWidth, bucket, active, sliderProps } = useInteractiveChart({
+    count,
+    selected,
+    onSelect,
+    padLeft: pad.left,
+    padRight: pad.right,
+  });
   const measured = points.filter(hasLatency);
   const { step, maximum } = chartScale(Math.max(20, ...measured.map((point) => point.latency * 1.1)));
   const ticks = Array.from({ length: Math.round(maximum / step) + 1 }, (_, position) => position * step);
@@ -35,23 +32,8 @@ export function LatencyChart({ history, selected, onSelect }: {
   const to = Date.parse(history.summary.to);
   const timeTicks = width < 520 ? 3 : 5;
   const multiDay = to - from > 86_400_000;
-  const active = selected != null && selected < count ? selected : null;
   const activePoint = active == null ? undefined : points[active];
   const activeWindow = active == null ? null : getProbePointWindow(points, active, history.summary.to);
-
-  function inspect(event: PointerEvent<SVGSVGElement>) {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    onSelect(sampleIndexAt((event.clientX - bounds.left - pad.left) / Math.max(1, plotWidth), count));
-  }
-  function keyboard(event: KeyboardEvent<SVGSVGElement>) {
-    const moves: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1 };
-    if (!count || !(event.key in moves || event.key === "Home" || event.key === "End")) return;
-    event.preventDefault();
-    const current = active ?? count - 1;
-    if (event.key === "Home") onSelect(0);
-    else if (event.key === "End") onSelect(count - 1);
-    else onSelect(Math.min(count - 1, Math.max(0, current + moves[event.key])));
-  }
 
   return (
     <div className="chart" ref={box}>
@@ -59,18 +41,9 @@ export function LatencyChart({ history, selected, onSelect }: {
         <svg
           width={width}
           height={height}
-          role="slider"
-          tabIndex={0}
+          {...sliderProps}
           aria-label="延迟历史，方向键选择时段"
-          aria-valuemin={0}
-          aria-valuemax={Math.max(0, count - 1)}
-          aria-valuenow={active ?? Math.max(0, count - 1)}
           aria-valuetext={activePoint && activeWindow ? `${formatProbeWindow(activeWindow.start, activeWindow.end)} ${probeStatusLabel(activePoint.status)}` : "最近时段"}
-          onPointerMove={inspect}
-          onPointerDown={inspect}
-          onPointerLeave={() => onSelect(null)}
-          onKeyDown={keyboard}
-          onBlur={() => onSelect(null)}
         >
           {ticks.map((tick) => (
             <g key={tick}>
