@@ -46,8 +46,9 @@ and tests over prose; when they disagree, fix the prose in the same change.
   disposable network namespace (see `CONTRIBUTING.md`); CI runs it too.
 - UI changes: exercise the rendered page and interaction on desktop and at 390 px or narrower, check
   `document.documentElement.scrollWidth`, and confirm no Content-Security-Policy violations.
-- Dependency changes: run `npm audit` or review the Go module diff, and assess findings against what
-  the release actually ships (the panel serves only static console files).
+- Dependency changes: run `govulncheck ./...` and `npm audit --omit=dev --audit-level=high` (CI
+  enforces both automatically), and assess any additional findings against what the release actually
+  ships (the panel serves only static console files).
 - Installer or release changes: run `sh -n` on the scripts and the focused Node tests; the CI install
   job exercises a real systemd install, upgrade, and container run.
 - Documentation-only edits need content, link, and diff review, not builds.
