@@ -5,6 +5,7 @@ import { CircleAlert, LogOut, RefreshCw, Search, Shield, ShieldCheck } from "luc
 import { ApiError, type TotpSetup } from "../lib/api";
 import { buildIndex } from "../lib/fleet";
 import { clockLabel } from "../lib/format";
+import { requiredHistoryIds } from "../lib/history";
 import { routeHref, type Route } from "../lib/routing";
 import { api, errorText, FleetProvider, resourceNames, useConsole, type ConsoleControl, type Resource } from "./data";
 import { HistoryProvider } from "./history";
@@ -251,6 +252,10 @@ function Shell({ control }: { control: ConsoleControl }) {
     () => ({ data, index, errors, now: fetchedAt, refresh, reorder, version, agentVersion }),
     [data, index, errors, fetchedAt, refresh, reorder, version, agentVersion],
   );
+  const historyIds = useMemo(
+    () => requiredHistoryIds(route, data.forwards, index),
+    [route, data.forwards, index],
+  );
   const [palette, setPalette] = useState(false);
   const [security, setSecurity] = useState(false);
   const panelUpdate = usePanelUpdate();
@@ -272,7 +277,7 @@ function Shell({ control }: { control: ConsoleControl }) {
   }, []);
   return (
     <FleetProvider value={fleet}>
-      <HistoryProvider forwards={data.forwards}>
+      <HistoryProvider route={route} forwards={data.forwards} requiredIds={historyIds}>
         <div className="app">
           <Header
             route={route}

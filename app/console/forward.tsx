@@ -12,6 +12,7 @@ import { configurationState } from "../lib/status";
 import { LatencyChart } from "./chart";
 import { api, errorText, useFleet } from "./data";
 import { engineLabels, ForwardForm, networksLabel, probeBadge } from "./forwards";
+import { useHistoryStore } from "./history";
 import { navigate } from "./hooks";
 import { NodeLinkButton, useNodeLink } from "./nodes";
 import { TrafficPanel } from "./traffic";
@@ -143,19 +144,30 @@ export function ForwardPage({ id }: { id: string }) {
 }
 
 function Quality({ forward, version }: { forward: ApiForward; version: number }) {
+  const { getFresh, setHistory } = useHistoryStore();
   const [range, setRange] = useState<ProbeHistoryRange>("24h");
   const [reload, setReload] = useState(0);
-  const [result, setResult] = useState<{ range: ProbeHistoryRange; history?: ApiForwardProbeHistory; error?: string } | null>(null);
+  const [initialOnly, setInitialOnly] = useState(true);
+  const [result, setResult] = useState<{ range: ProbeHistoryRange; history?: ApiForwardProbeHistory; error?: string } | null>(() => {
+    const cached = getFresh(forward.id);
+    return cached ? { range: "24h", history: cached } : null;
+  });
   const [selected, setSelected] = useState<number | null>(null);
   useEffect(() => {
+    if (initialOnly && range === "24h" && version === 0 && reload === 0 && getFresh(forward.id)) {
+      return;
+    }
     const controller = new AbortController();
     api.probeHistory(forward.id, range, controller.signal)
-      .then((history) => setResult({ range, history }))
+      .then((history) => {
+        setResult({ range, history });
+        if (range === "24h") setHistory(forward.id, history);
+      })
       .catch((error) => {
         if (!controller.signal.aborted) setResult((previous) => ({ range, history: previous?.range === range ? previous.history : undefined, error: errorText(error) }));
       });
     return () => controller.abort();
-  }, [forward.id, range, version, reload]);
+  }, [forward.id, initialOnly, range, version, reload, getFresh, setHistory]);
 
   const history = result?.history;
   const loading = result?.range !== range;
@@ -175,7 +187,7 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
       <div className="section-header">
         <h2>质量</h2>
         <div className="quality-controls">
-          <Segmented label="时间范围" value={range} options={ranges} onChange={(value) => { setRange(value); setSelected(null); }} />
+          <Segmented label="时间范围" value={range} options={ranges} onChange={(value) => { setInitialOnly(false); setRange(value); setSelected(null); }} />
           <button className="icon-btn" aria-label="刷新" title="刷新" onClick={() => setReload((value) => value + 1)}>
             <RefreshCw size={15} className={loading ? "spin" : ""} />
           </button>

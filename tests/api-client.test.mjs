@@ -114,3 +114,18 @@ test("authentication failures preserve HTTP status for the login gate", async (t
     (error) => error instanceof ApiError && error.status === 401,
   );
 });
+
+test("probeHistories encodes range and optional ids filter", async (t) => {
+  const urls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    urls.push(url);
+    return Response.json({});
+  });
+  const api = new PortolanApi();
+  await api.probeHistories();
+  await api.probeHistories("6h", ["fwd-1", "fwd/2"]);
+  await api.probeHistories("24h", []);
+  assert.equal(urls[0], "/api/v1/forward-probe-history?range=24h");
+  assert.equal(urls[1], "/api/v1/forward-probe-history?range=6h&ids=fwd-1,fwd%2F2");
+  assert.equal(urls[2], "/api/v1/forward-probe-history?range=24h");
+});

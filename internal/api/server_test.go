@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -575,6 +576,133 @@ func TestForwardProbeHistoryEndpoint(t *testing.T) {
 	server.Handler().ServeHTTP(missingRecorder, missing)
 	if missingRecorder.Code != http.StatusNotFound {
 		t.Fatalf("missing forward returned %d: %s", missingRecorder.Code, missingRecorder.Body.String())
+	}
+}
+
+func TestForwardProbeHistoriesBatchEndpoint(t *testing.T) {
+	t.Parallel()
+	server := newTestServer(t)
+	created, _, err := server.store.CreateServer(context.Background(), model.Server{Name: "Batch entry"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwdA, err := server.store.CreateForward(context.Background(), model.Forward{
+		IngressServerID: created.ID, Name: "Batch route A", ListenPort: 27100,
+		Networks: []string{"tcp"}, TargetHost: "target-a.example.com", TargetPort: 443,
+		Engine: model.ForwardSingBox, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwdB, err := server.store.CreateForward(context.Background(), model.Forward{
+		IngressServerID: created.ID, Name: "Batch route B", ListenPort: 27101,
+		Networks: []string{"tcp"}, TargetHost: "target-b.example.com", TargetPort: 443,
+		Engine: model.ForwardSingBox, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := []model.ForwardProbe{
+		{ForwardID: fwdA.ID, CheckedAt: time.Now().UTC().Add(-10 * time.Minute), Attempts: 3, Successes: 3, LatencyMS: 18.5, JitterMS: 1.2, Status: "stable"},
+		{ForwardID: fwdB.ID, CheckedAt: time.Now().UTC().Add(-20 * time.Minute), Attempts: 3, Successes: 2, LatencyMS: 45.0, JitterMS: 3.1, LossPct: 100.0 / 3, Status: "degraded"},
+	}
+	if err := server.store.SaveForwardProbes(context.Background(), created.ID, probes); err != nil {
+		t.Fatal(err)
+	}
+
+	login := httptest.NewRequest(http.MethodPost, "/api/v1/session", bytes.NewReader([]byte(`{"token":"this-is-a-long-random-admin-token"}`)))
+	login.Header.Set("Content-Type", "application/json")
+	loginRecorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(loginRecorder, login)
+	if loginRecorder.Code != http.StatusOK {
+		t.Fatalf("login returned %d: %s", loginRecorder.Code, loginRecorder.Body.String())
+	}
+	cookie := loginRecorder.Result().Cookies()[0]
+
+	// Default range (24h) and no ids returns all forwards.
+	reqDefault := authenticatedRequest(http.MethodGet, "/api/v1/forward-probe-history", nil, cookie, "")
+	recDefault := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recDefault, reqDefault)
+	if recDefault.Code != http.StatusOK {
+		t.Fatalf("default batch returned %d: %s", recDefault.Code, recDefault.Body.String())
+	}
+	var allHistories map[string]store.ForwardProbeHistory
+	if err := json.Unmarshal(recDefault.Body.Bytes(), &allHistories); err != nil {
+		t.Fatal(err)
+	}
+	if len(allHistories) != 2 {
+		t.Fatalf("default batch returned %d forwards, want 2", len(allHistories))
+	}
+	if len(allHistories[fwdA.ID].Points) != 96 || allHistories[fwdA.ID].Summary.SampleCount != 1 {
+		t.Fatalf("unexpected default 24h history for A: %#v", allHistories[fwdA.ID].Summary)
+	}
+	if span := allHistories[fwdA.ID].Summary.To.Sub(allHistories[fwdA.ID].Summary.From); span != 24*time.Hour {
+		t.Fatalf("default span = %v, want 24h", span)
+	}
+
+	// Explicit range + ids filter returns only requested forwards.
+	reqFiltered := authenticatedRequest(http.MethodGet, "/api/v1/forward-probe-history?range=1h&ids="+fwdB.ID, nil, cookie, "")
+	recFiltered := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recFiltered, reqFiltered)
+	if recFiltered.Code != http.StatusOK {
+		t.Fatalf("filtered batch returned %d: %s", recFiltered.Code, recFiltered.Body.String())
+	}
+	var filtered map[string]store.ForwardProbeHistory
+	if err := json.Unmarshal(recFiltered.Body.Bytes(), &filtered); err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered) != 1 || filtered[fwdB.ID].Summary.SampleCount != 1 || len(filtered[fwdB.ID].Points) != 60 {
+		t.Fatalf("unexpected filtered 1h history: %#v", filtered)
+	}
+
+	// Explicit 6h and 7d ranges.
+	for _, tc := range []struct {
+		rng     string
+		buckets int
+	}{
+		{rng: "6h", buckets: 72},
+		{rng: "7d", buckets: 84},
+	} {
+		req := authenticatedRequest(http.MethodGet, "/api/v1/forward-probe-history?range="+tc.rng+"&ids="+fwdA.ID+","+fwdB.ID, nil, cookie, "")
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("range %s returned %d: %s", tc.rng, rec.Code, rec.Body.String())
+		}
+		var out map[string]store.ForwardProbeHistory
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out[fwdA.ID].Points) != tc.buckets {
+			t.Fatalf("range %s buckets = %d, want %d", tc.rng, len(out[fwdA.ID].Points), tc.buckets)
+		}
+	}
+
+	// Invalid range returns 400.
+	reqBadRange := authenticatedRequest(http.MethodGet, "/api/v1/forward-probe-history?range=30d", nil, cookie, "")
+	recBadRange := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recBadRange, reqBadRange)
+	if recBadRange.Code != http.StatusBadRequest {
+		t.Fatalf("invalid range returned %d: %s", recBadRange.Code, recBadRange.Body.String())
+	}
+
+	// Malformed or oversized ids return 400.
+	manyIDs := make([]string, 201)
+	for i := range manyIDs {
+		manyIDs[i] = fmt.Sprintf("fwd_%03d", i)
+	}
+	for _, query := range []string{
+		"ids=,",
+		"ids=" + fwdA.ID + ",," + fwdB.ID,
+		"ids=" + strings.Join(manyIDs, ","),
+		"ids=" + strings.Repeat("a", 9000),
+	} {
+		req := authenticatedRequest(http.MethodGet, "/api/v1/forward-probe-history?"+query, nil, cookie, "")
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("query %q returned %d, want 400: %s", query[:min(len(query), 32)], rec.Code, rec.Body.String())
+		}
 	}
 }
 

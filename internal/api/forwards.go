@@ -2,11 +2,19 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/KurisuT7/Portolan/internal/model"
+)
+
+const (
+	maxProbeHistoryIDsQueryLen = 8192
+	maxProbeHistoryIDCount     = 200
+	maxProbeHistoryIDLen       = 128
 )
 
 func (s *Server) listForwards(w http.ResponseWriter, r *http.Request) {
@@ -105,22 +113,54 @@ func (s *Server) listForwardProbes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-func (s *Server) forwardProbeHistory(w http.ResponseWriter, r *http.Request) {
-	rangeName := r.URL.Query().Get("range")
+func parseProbeHistoryRange(rangeName string) (time.Duration, time.Duration, bool) {
 	if rangeName == "" {
 		rangeName = "24h"
 	}
-	var window, bucket time.Duration
 	switch rangeName {
 	case "1h":
-		window, bucket = time.Hour, time.Minute
+		return time.Hour, time.Minute, true
 	case "6h":
-		window, bucket = 6*time.Hour, 5*time.Minute
+		return 6 * time.Hour, 5 * time.Minute, true
 	case "24h":
-		window, bucket = 24*time.Hour, 15*time.Minute
+		return 24 * time.Hour, 15 * time.Minute, true
 	case "7d":
-		window, bucket = 7*24*time.Hour, 2*time.Hour
+		return 7 * 24 * time.Hour, 2 * time.Hour, true
 	default:
+		return 0, 0, false
+	}
+}
+
+func parseProbeHistoryIDs(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	if len(raw) > maxProbeHistoryIDsQueryLen {
+		return nil, errors.New("ids parameter is too long")
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]struct{}, len(parts))
+	ids := make([]string, 0, len(parts))
+	for _, part := range parts {
+		id := strings.TrimSpace(part)
+		if id == "" || len(id) > maxProbeHistoryIDLen {
+			return nil, errors.New("ids contains an invalid forward id")
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+		if len(ids) > maxProbeHistoryIDCount {
+			return nil, errors.New("too many forward ids")
+		}
+	}
+	return ids, nil
+}
+
+func (s *Server) forwardProbeHistory(w http.ResponseWriter, r *http.Request) {
+	window, bucket, ok := parseProbeHistoryRange(r.URL.Query().Get("range"))
+	if !ok {
 		writeError(w, http.StatusBadRequest, "range must be one of 1h, 6h, 24h or 7d")
 		return
 	}
@@ -131,6 +171,26 @@ func (s *Server) forwardProbeHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, history)
+}
+
+func (s *Server) forwardProbeHistories(w http.ResponseWriter, r *http.Request) {
+	window, bucket, ok := parseProbeHistoryRange(r.URL.Query().Get("range"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "range must be one of 1h, 6h, 24h or 7d")
+		return
+	}
+	ids, err := parseProbeHistoryIDs(r.URL.Query().Get("ids"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	to := time.Now().UTC()
+	histories, err := s.store.GetForwardProbeHistories(r.Context(), ids, to.Add(-window), to, bucket)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, histories)
 }
 
 func (s *Server) reorderForwards(w http.ResponseWriter, r *http.Request) {
