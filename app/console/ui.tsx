@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, ChevronRight, Copy, LoaderCircle, Search, X } from "lucide-react";
 import type { ApiForwardProbeHistoryPoint, ApiNode } from "../lib/api";
@@ -135,21 +135,59 @@ const dialogBodyInteractiveSelector = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
-export function Dialog({ title, onClose, busy = false, wide = false, dirty = false, children }: {
+type DialogCloseState = {
+  requestClose: () => void;
+  confirming: boolean;
+  keepEditing: () => void;
+  discard: () => void;
+};
+
+const DialogCloseContext = createContext<DialogCloseState | null>(null);
+
+export function DialogCancelButton({ disabled = false, children = "取消" }: { disabled?: boolean; children?: ReactNode }) {
+  const ctx = useContext(DialogCloseContext);
+  return (
+    <button type="button" className="btn" disabled={disabled} onClick={() => ctx?.requestClose()}>
+      {children}
+    </button>
+  );
+}
+
+export function DialogGuard() {
+  const ctx = useContext(DialogCloseContext);
+  const guardRef = useRef<HTMLDivElement>(null);
+  const keepEditingRef = useRef<HTMLButtonElement>(null);
+  const confirming = !!ctx?.confirming;
+  useEffect(() => {
+    if (!confirming) return;
+    guardRef.current?.scrollIntoView({ block: "nearest" });
+    keepEditingRef.current?.focus();
+  }, [confirming]);
+  if (!ctx || !confirming) return null;
+  return (
+    <div ref={guardRef} className="dialog-guard" role="alert">
+      <span>有未保存的更改，确定放弃？</span>
+      <div className="dialog-guard-actions">
+        <button ref={keepEditingRef} type="button" className="btn btn-sm" onClick={ctx.keepEditing}>继续编辑</button>
+        <button type="button" className="btn btn-sm btn-warn" onClick={ctx.discard}>放弃更改</button>
+      </div>
+    </div>
+  );
+}
+
+export function Dialog({ title, onClose, busy = false, dirty = false, wide = false, children }: {
   title: string;
   onClose: () => void;
   busy?: boolean;
-  wide?: boolean;
   dirty?: boolean;
+  wide?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const keepEditingRef = useRef<HTMLButtonElement>(null);
   const resumeFocusRef = useRef<HTMLElement | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const titleId = useId();
-  const confirmingDiscard = confirmDiscard && dirty && !busy;
-
+  const [confirming, setConfirming] = useState(false);
+  const showConfirm = dirty && confirming && !busy;
   useEffect(() => {
     const dialog = ref.current!;
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -170,25 +208,20 @@ export function Dialog({ title, onClose, busy = false, wide = false, dirty = fal
   useEffect(() => {
     ref.current?.scrollTo(0, 0);
   }, [title]);
-  useEffect(() => {
-    if (confirmingDiscard) keepEditingRef.current?.focus();
-  }, [confirmingDiscard]);
-
   function requestClose() {
     if (busy) return;
-    if (dirty) {
+    if (dirty && !showConfirm) {
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (active && ref.current?.contains(active) && !active.closest(".dialog-discard")) {
+      if (active && ref.current?.contains(active) && !active.closest(".dialog-guard")) {
         resumeFocusRef.current = active;
       }
-      setConfirmDiscard(true);
+      setConfirming(true);
       return;
     }
     onClose();
   }
-
   function keepEditing() {
-    setConfirmDiscard(false);
+    setConfirming(false);
     const target = resumeFocusRef.current?.isConnected ? resumeFocusRef.current : null;
     if (target) {
       target.focus();
@@ -196,36 +229,26 @@ export function Dialog({ title, onClose, busy = false, wide = false, dirty = fal
     }
     ref.current?.querySelector<HTMLElement>(`.dialog-body :is(${dialogBodyInteractiveSelector})`)?.focus();
   }
-
   return (
-    <dialog
-      ref={ref}
-      className={`dialog${wide ? " dialog-wide" : ""}`}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        requestClose();
-      }}
-    >
-      <div className="dialog-top">
+    <DialogCloseContext.Provider value={{ requestClose, confirming: showConfirm, keepEditing, discard: onClose }}>
+      <dialog
+        ref={ref}
+        className={`dialog${wide ? " dialog-wide" : ""}`}
+        aria-labelledby={titleId}
+        onCancel={(event) => {
+          event.preventDefault();
+          requestClose();
+        }}
+      >
         <div className="dialog-header">
           <h2 id={titleId}>{title}</h2>
           <button type="button" className="icon-btn" aria-label="关闭" disabled={busy} onClick={requestClose}>
             <X size={18} />
           </button>
         </div>
-        {confirmingDiscard && (
-          <div className="dialog-discard" role="alert">
-            <span>有未保存的更改，确定放弃？</span>
-            <div className="dialog-discard-actions">
-              <button ref={keepEditingRef} type="button" className="btn btn-sm" onClick={keepEditing}>继续编辑</button>
-              <button type="button" className="btn btn-sm btn-warn" onClick={onClose}>放弃更改</button>
-            </div>
-          </div>
-        )}
-      </div>
-      {children}
-    </dialog>
+        {children}
+      </dialog>
+    </DialogCloseContext.Provider>
   );
 }
 

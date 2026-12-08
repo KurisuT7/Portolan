@@ -29,7 +29,7 @@ import { configurationState, serverState, singBoxUnit, unitState } from "../lib/
 import { cycleWord, formatBytes, portsCounted, totalBytes, trafficOf } from "../lib/traffic";
 import { api, errorText, useFleet } from "./data";
 import { navigate } from "./hooks";
-import { CodeBlock, ConfirmDelete, CopyButton, copyText, Dialog, Empty, ErrorText, Field, MenuButton, PageHeader, ProtocolTag, SearchInput, Segmented, Spinner, Status, toast, useCopied } from "./ui";
+import { CodeBlock, ConfirmDelete, CopyButton, copyText, Dialog, DialogCancelButton, DialogGuard, Empty, ErrorText, Field, MenuButton, PageHeader, ProtocolTag, SearchInput, Segmented, Spinner, Status, toast, useCopied } from "./ui";
 
 type Protocol = ApiNode["protocol"];
 const protocols = nodeProtocols;
@@ -659,7 +659,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
     : undefined;
 
   return (
-    <Dialog title={initial ? "编辑节点" : "添加节点"} onClose={onClose} busy={busy} wide dirty={dirty}>
+    <Dialog title={initial ? "编辑节点" : "添加节点"} onClose={onClose} busy={busy} dirty={dirty} wide>
       <form onSubmit={submit}>
         <fieldset className="dialog-body form" disabled={busy || uncertain}>
           <Field label="服务器" hint={serverNatHint}>
@@ -745,8 +745,9 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
 
           <ErrorText>{error}</ErrorText>
         </fieldset>
+        <DialogGuard />
         <div className="dialog-footer">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>{uncertain ? "关闭" : "取消"}</button>
+          <DialogCancelButton disabled={busy}>{uncertain ? "关闭" : "取消"}</DialogCancelButton>
           {!uncertain && (
             <button type="submit" className="btn btn-primary" disabled={busy || !serverId}>
               {busy && <Spinner size={15} />}

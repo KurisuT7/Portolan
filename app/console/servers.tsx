@@ -20,7 +20,7 @@ import { ForwardForm, RouteGrid } from "./forwards";
 import { NodeForm, NodeList } from "./nodes";
 import { SortableGrid } from "./sortable";
 import { Rates, TrafficBreakdown, TrafficPanel } from "./traffic";
-import { Address, Badge, CodeBlock, ConfirmDelete, CopyButton, Dialog, Empty, ErrorText, Field, PageHeader, ProtocolTag, SearchInput, Section, Spinner, Status, toast } from "./ui";
+import { Address, Badge, CodeBlock, ConfirmDelete, CopyButton, Dialog, DialogCancelButton, DialogGuard, Empty, ErrorText, Field, PageHeader, ProtocolTag, SearchInput, Section, Spinner, Status, toast } from "./ui";
 
 function matches(server: ApiServer, query: string) {
   const text = [server.name, server.region, server.address, server.ipv4_address, server.ipv6_address].join(" ").toLowerCase();
@@ -609,8 +609,9 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
           {!server && <p className="hint">创建后生成一次性安装命令，地址和地区由 Agent 自动识别。</p>}
           <ErrorText>{error}</ErrorText>
         </fieldset>
+        <DialogGuard />
         <div className="dialog-footer">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
+          <DialogCancelButton disabled={busy}>取消</DialogCancelButton>
           <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy && <Spinner size={15} />}
             {server ? "保存" : "创建"}
