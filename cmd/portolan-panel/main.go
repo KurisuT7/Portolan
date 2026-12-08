@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -57,8 +58,8 @@ func run() error {
 		fmt.Fprint(flag.CommandLine.Output(), usage+"\nFlags:\n")
 		flag.PrintDefaults()
 	}
-	listen := flag.String("listen", valueOr(os.Getenv("PORTOLAN_LISTEN"), "127.0.0.1:8088"), "HTTP listen address")
-	databasePath := flag.String("database", valueOr(os.Getenv("PORTOLAN_DATABASE"), "portolan.db"), "SQLite database path")
+	listen := flag.String("listen", cmp.Or(os.Getenv("PORTOLAN_LISTEN"), "127.0.0.1:8088"), "HTTP listen address")
+	databasePath := flag.String("database", cmp.Or(os.Getenv("PORTOLAN_DATABASE"), "portolan.db"), "SQLite database path")
 	secureCookies := flag.Bool("secure-cookies", os.Getenv("PORTOLAN_SECURE_COOKIES") != "false", "require HTTPS cookies")
 	flag.Parse()
 
@@ -101,7 +102,7 @@ func run() error {
 	if err := os.MkdirAll(coreArchives, 0o700); err != nil {
 		return fmt.Errorf("create core archive directory: %w", err)
 	}
-	downloads := valueOr(os.Getenv("PORTOLAN_DOWNLOADS_DIR"), bundledDownloads())
+	downloads := cmp.Or(os.Getenv("PORTOLAN_DOWNLOADS_DIR"), bundledDownloads())
 	if downloads == "" {
 		slog.Warn("Agent downloads are not configured; install commands stay unavailable until PORTOLAN_DOWNLOADS_DIR is set")
 	}
@@ -174,7 +175,7 @@ func bundledDownloads() string {
 
 func disableTOTP(arguments []string) error {
 	flags := flag.NewFlagSet("disable-totp", flag.ContinueOnError)
-	databasePath := flags.String("database", valueOr(os.Getenv("PORTOLAN_DATABASE"), "portolan.db"), "SQLite database path")
+	databasePath := flags.String("database", cmp.Or(os.Getenv("PORTOLAN_DATABASE"), "portolan.db"), "SQLite database path")
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
@@ -188,11 +189,4 @@ func disableTOTP(arguments []string) error {
 		fmt.Println("Two-step verification was not enabled.")
 	}
 	return nil
-}
-
-func valueOr(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
 }

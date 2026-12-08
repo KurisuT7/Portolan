@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -137,16 +138,7 @@ func tokenHash(token string) string {
 }
 
 func IsConstraintError(err error) bool {
-	return err != nil && (contains(err.Error(), "constraint failed") || contains(err.Error(), "UNIQUE constraint failed"))
-}
-
-func contains(value, needle string) bool {
-	for i := 0; i+len(needle) <= len(value); i++ {
-		if value[i:i+len(needle)] == needle {
-			return true
-		}
-	}
-	return false
+	return err != nil && (strings.Contains(err.Error(), "constraint failed") || strings.Contains(err.Error(), "UNIQUE constraint failed"))
 }
 
 func (s NodeSummary) String() string {

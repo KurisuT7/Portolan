@@ -90,10 +90,3 @@ func remoteIP(r *http.Request) string {
 	}
 	return host
 }
-
-func valueOr(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
-}

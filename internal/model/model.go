@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -481,7 +482,7 @@ func (r RealitySpec) Validate() error {
 	if r.Fingerprint == "" {
 		return errors.New("reality client fingerprint is required")
 	}
-	if !slices.Contains([]string{"tcp", "http", "ws", "grpc", "httpupgrade"}, valueOr(r.Transport, "tcp")) {
+	if !slices.Contains([]string{"tcp", "http", "ws", "grpc", "httpupgrade"}, cmp.Or(r.Transport, "tcp")) {
 		return fmt.Errorf("unsupported reality transport %q", r.Transport)
 	}
 	return nil
@@ -585,11 +586,4 @@ func NormalizeHost(value string) string {
 func validDomain(value string) bool {
 	value = strings.TrimSuffix(strings.TrimSpace(value), ".")
 	return value != "" && net.ParseIP(value) == nil && hostPattern.MatchString(value) && strings.Contains(value, ".")
-}
-
-func valueOr(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
 }

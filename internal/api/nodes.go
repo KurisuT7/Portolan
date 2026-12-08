@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -219,7 +220,7 @@ func buildNode(server model.Server, node *model.Node, settings nodeSettings, pre
 			return "", fmt.Errorf("%w: Vision 流控只能用于 TCP 传输", store.ErrInvalidInput)
 		}
 		spec := model.RealitySpec{Flow: reality.Flow, HandshakeServer: reality.HandshakeServer, HandshakePort: reality.HandshakePort,
-			ServerName: valueOr(reality.ServerName, reality.HandshakeServer), Fingerprint: valueOr(reality.Fingerprint, "chrome"),
+			ServerName: cmp.Or(reality.ServerName, reality.HandshakeServer), Fingerprint: cmp.Or(reality.Fingerprint, "chrome"),
 			Transport: reality.Transport, TransportSettings: reality.TransportSettings, MaxTimeDifference: reality.MaxTimeDifference}
 		if spec.HandshakePort == 0 {
 			spec.HandshakePort = 443
@@ -243,7 +244,7 @@ func buildNode(server model.Server, node *model.Node, settings nodeSettings, pre
 			spec.UUID, spec.PrivateKey, spec.PublicKey, spec.ShortIDs = uuid, privateKey, publicKey, []string{shortID}
 		}
 		node.Reality = &spec
-		profile = "REALITY · " + valueOr(spec.Flow, "standard")
+		profile = "REALITY · " + cmp.Or(spec.Flow, "standard")
 	case model.ProtocolShadowsocks:
 		spec := model.SSSpec{Method: settings.Shadowsocks.Method, AllowInsecure: settings.Shadowsocks.AllowInsecure}
 		// Each method has its own key length, and clients change the method anyway.
@@ -324,7 +325,7 @@ func (s *Server) exportNode(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
-	address := valueOr(r.URL.Query().Get("address"), server.Address)
+	address := cmp.Or(r.URL.Query().Get("address"), server.Address)
 	if strings.TrimSpace(address) == "" {
 		writeError(w, http.StatusConflict, "server address is still waiting for Agent auto-detection")
 		return
@@ -342,7 +343,7 @@ func (s *Server) exportNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, fmt.Sprintf("端口 %d 不在 %s 的端口映射内，无法经公网 IPv4 连接", node.ListenPort, server.Name))
 		return
 	}
-	name := valueOr(r.URL.Query().Get("name"), node.Name)
+	name := cmp.Or(r.URL.Query().Get("name"), node.Name)
 	client, err := configgen.ExportClient(node, configgen.PublishedEndpoint{Address: address, Port: port, Name: name})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

@@ -1,6 +1,7 @@
 package configgen
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -38,7 +39,7 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 			"fp":         {node.Reality.Fingerprint},
 			"pbk":        {node.Reality.PublicKey},
 			"sid":        {node.Reality.ShortIDs[0]},
-			"type":       {valueOr(node.Reality.Transport, "tcp")},
+			"type":       {cmp.Or(node.Reality.Transport, "tcp")},
 		}
 		if node.Reality.Flow != "" {
 			query.Set("flow", node.Reality.Flow)
@@ -127,11 +128,4 @@ func percentEncode(value string) string {
 		}
 	}
 	return encoded.String()
-}
-
-func valueOr(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
 }

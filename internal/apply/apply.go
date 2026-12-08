@@ -288,7 +288,7 @@ func pruneReleases(root string, keep int, protected ...string) {
 		}
 	}
 	slices.SortFunc(releases, func(a, b releaseEntry) int { return b.info.ModTime().Compare(a.info.ModTime()) })
-	for _, entry := range releases[minimum(keep, len(releases)):] {
+	for _, entry := range releases[min(keep, len(releases)):] {
 		isProtected := false
 		for _, path := range protected {
 			isProtected = isProtected || samePath(entry.path, path)
@@ -309,11 +309,4 @@ func ensureManagedChild(parent, child string) error {
 
 func samePath(a, b string) bool {
 	return b != "" && filepath.Clean(a) == filepath.Clean(b)
-}
-
-func minimum(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

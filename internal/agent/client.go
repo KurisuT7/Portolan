@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -180,22 +181,13 @@ func collectNetworkReport(ctx context.Context, detector *metadataDetector) netwo
 
 func networkReportWithMetadata(ctx context.Context, addresses []net.Addr, detector *metadataDetector) networkReport {
 	report := networkReportFromAddresses(addresses)
-	if detector == nil || !hasNetworkItem(report.EgressFamilies, "ipv4") || hasPublicIPv4(report.PublicAddresses) {
+	if detector == nil || !slices.Contains(report.EgressFamilies, "ipv4") || hasPublicIPv4(report.PublicAddresses) {
 		return report
 	}
 	if publicIPv4 := detector.publicIPv4(ctx); publicIPv4 != "" {
 		report.PublicAddresses = append([]string{publicIPv4}, report.PublicAddresses...)
 	}
 	return report
-}
-
-func hasNetworkItem(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
 }
 
 func hasPublicIPv4(addresses []string) bool {
@@ -368,7 +360,7 @@ func (c *Client) runJobLoop(ctx context.Context) error {
 			if !wait(ctx, backoff) {
 				return ctx.Err()
 			}
-			backoff = minimumDuration(backoff*2, time.Minute)
+			backoff = min(backoff*2, time.Minute)
 			continue
 		}
 		backoff = time.Second
@@ -712,7 +704,7 @@ func (c *Client) runImmediateProbe(ctx context.Context, forwardID string) (model
 
 func probeForward(ctx context.Context, forward model.Forward) model.ForwardProbe {
 	probe := model.ForwardProbe{ForwardID: forward.ID, CheckedAt: time.Now().UTC(), Attempts: 3}
-	if !containsNetwork(forward.Networks, "tcp") {
+	if !slices.Contains(forward.Networks, "tcp") {
 		probe.Status = "unsupported"
 		probe.LastError = "generic UDP reachability requires an application-aware responder"
 		return probe
@@ -753,15 +745,6 @@ func probeForward(ctx context.Context, forward model.Forward) model.ForwardProbe
 		probe.Status = "stable"
 	}
 	return probe
-}
-
-func containsNetwork(networks []string, expected string) bool {
-	for _, network := range networks {
-		if network == expected {
-			return true
-		}
-	}
-	return false
 }
 
 func roundMetric(value float64) float64 { return math.Round(value*10) / 10 }
@@ -1159,11 +1142,4 @@ func wait(ctx context.Context, duration time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
-}
-
-func minimumDuration(a, b time.Duration) time.Duration {
-	if a < b {
-		return a
-	}
-	return b
 }
