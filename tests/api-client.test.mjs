@@ -1,23 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import ts from "typescript";
+import { ApiError, PortolanApi } from "../app/lib/api.ts";
 
 globalThis.window = { setTimeout, clearTimeout };
-
-const source = await readFile(
-  new URL("../app/lib/api.ts", import.meta.url),
-  "utf8",
-);
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-  },
-});
-const { PortolanApi, ApiError } = await import(
-  `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
-);
 
 test("mutations use session CSRF and logout clears it", async (t) => {
   t.mock.method(globalThis, "fetch", async (_url, init) => {
@@ -113,4 +98,20 @@ test("authentication failures preserve HTTP status for the login gate", async (t
     new PortolanApi().nodes(),
     (error) => error instanceof ApiError && error.status === 401,
   );
+});
+
+test("ApiError preserves status, message, code, retryAfter, and defaults", () => {
+  const defaultError = new ApiError(500, "internal failure");
+  assert.ok(defaultError instanceof Error);
+  assert.ok(defaultError instanceof ApiError);
+  assert.equal(defaultError.status, 500);
+  assert.equal(defaultError.message, "internal failure");
+  assert.equal(defaultError.code, "");
+  assert.equal(defaultError.retryAfter, 0);
+
+  const lockedError = new ApiError(429, "too many attempts", "login_locked", 60);
+  assert.equal(lockedError.status, 429);
+  assert.equal(lockedError.message, "too many attempts");
+  assert.equal(lockedError.code, "login_locked");
+  assert.equal(lockedError.retryAfter, 60);
 });

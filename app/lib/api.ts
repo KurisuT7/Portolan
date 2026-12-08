@@ -251,14 +251,21 @@ export type ApiPanelUpdate = {
 export type TotpSetup = { secret: string; uri: string; qr: { size: number; rows: string[] } };
 
 export class ApiError extends Error {
+  status: number;
+  // Stable reason from the panel, such as "totp_required" or "login_locked".
+  code: string;
+  retryAfter: number;
+
   constructor(
-    public status: number,
+    status: number,
     message: string,
-    // Stable reason from the panel, such as "totp_required" or "login_locked".
-    public code = "",
-    public retryAfter = 0,
+    code = "",
+    retryAfter = 0,
   ) {
     super(message);
+    this.status = status;
+    this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
