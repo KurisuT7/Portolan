@@ -17,7 +17,7 @@ import { useHistory } from "./history";
 import { navigate } from "./hooks";
 import { NodeLinkButton, useNodeLink } from "./nodes";
 import { SortableGrid } from "./sortable";
-import { Address, Badge, ConfirmDelete, CopyButton, Dialog, Empty, ErrorText, Field, PageHeader, SearchInput, Segmented, Sparkline, Spinner, Status, toast, type Tone } from "./ui";
+import { Address, Badge, ConfirmDelete, CopyButton, Dialog, DialogCancelButton, DialogGuard, Empty, ErrorText, Field, PageHeader, SearchInput, Segmented, Sparkline, Spinner, Status, toast, type Tone } from "./ui";
 
 export const engineLabels: Record<ApiForward["engine"], string> = { "sing-box": "sing-box", realm: "Realm" };
 
@@ -98,11 +98,11 @@ export function RouteGrid({ forwards, sorting = false, onMove }: { forwards: Api
     <>
       {onMove ? (
         <SortableGrid className="route-grid" items={forwards} sorting={sorting} onMove={onMove}>
-          {(forward) => <RouteCard forward={forward} link={link} onEdit={setEditing} onDelete={setRemoving} />}
+          {(forward) => <RouteCard forward={forward} link={link} sorting={sorting} onEdit={setEditing} onDelete={setRemoving} />}
         </SortableGrid>
       ) : (
         <div className="route-grid">
-          {forwards.map((forward) => <RouteCard key={forward.id} forward={forward} link={link} onEdit={setEditing} onDelete={setRemoving} />)}
+          {forwards.map((forward) => <RouteCard key={forward.id} forward={forward} link={link} sorting={false} onEdit={setEditing} onDelete={setRemoving} />)}
         </div>
       )}
       {link.dialog}
@@ -124,17 +124,18 @@ export function RouteGrid({ forwards, sorting = false, onMove }: { forwards: Api
   );
 }
 
-function RouteCard({ forward, link, onEdit, onDelete }: {
+function RouteCard({ forward, link, sorting, onEdit, onDelete }: {
   forward: ApiForward;
   link: ReturnType<typeof useNodeLink>;
+  sorting: boolean;
   onEdit: (forward: ApiForward) => void;
   onDelete: (forward: ApiForward) => void;
 }) {
   const { errors, index, now, refresh } = useFleet();
+  const history = useHistory(forward.id);
   const [toggling, setToggling] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [resubmitted, setResubmitted] = useState<{ serverId: string; after: string } | null>(null);
-  const history = useHistory(forward.id);
   const ingress = index.servers.get(forward.ingress_server_id);
   const endpoint = serverEndpoint(ingress, forward.listen_port);
   const target = forwardTarget(forward, index);
@@ -156,6 +157,7 @@ function RouteCard({ forward, link, onEdit, onDelete }: {
   ];
 
   async function toggleEnabled() {
+    if (toggling) return;
     setToggling(true);
     try {
       await api.updateForward(forward.id, forwardUpdateInput(forward, { enabled: !forward.enabled }));
@@ -169,6 +171,7 @@ function RouteCard({ forward, link, onEdit, onDelete }: {
   }
 
   async function resync() {
+    if (syncing) return;
     setSyncing(true);
     try {
       // The new receipt must be newer than the current one on the Panel's own clock.
@@ -186,7 +189,7 @@ function RouteCard({ forward, link, onEdit, onDelete }: {
   }
 
   return (
-    <article className={`route-card tone-${route.tone}${forward.enabled ? "" : " is-off"}`}>
+    <article className={`route-card tone-${route.tone}${forward.enabled ? "" : " is-off"}${config.tone === "bad" ? " has-config-error" : ""}`}>
       <div className="route-card-head">
         <a className="card-link" href={routeHref({ page: "forward", id: forward.id })}>{forward.name}</a>
         <Badge tone={route.tone}>{route.stopped ? "进程未运行" : probeBadge(probe.tone, probe.label)}</Badge>
@@ -213,52 +216,54 @@ function RouteCard({ forward, link, onEdit, onDelete }: {
           {endpoint ? <Address value={endpoint} /> : <span className="mono">{`地址待识别 · :${forward.listen_port}`}</span>}
           {endpoint && <CopyButton value={endpoint} label="复制入口地址" />}
         </span>
-        <div className="route-card-actions">
-          {target.node && forward.enabled && endpoint && (
-            <NodeLinkButton link={link} node={target.node} forward={forward} label="客户端链接" title="复制客户端链接，地址和端口已替换为此入口" />
-          )}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={forward.enabled}
-            aria-label={`${forward.enabled ? "停用" : "启用"} ${forward.name}`}
-            title={forward.enabled ? "停用转发" : "启用转发"}
-            className="switch"
-            disabled={toggling || !!errors.forwards}
-            onClick={toggleEnabled}
-          >
-            <span aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm"
-            aria-label={`编辑 ${forward.name}`}
-            title="编辑"
-            disabled={!!(errors.forwards || errors.servers || errors.nodes)}
-            onClick={() => onEdit(forward)}
-          >
-            <Pencil size={14} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm icon-btn-danger"
-            aria-label={`删除 ${forward.name}`}
-            title="删除"
-            disabled={!!errors.forwards}
-            onClick={() => onDelete(forward)}
-          >
-            <Trash2 size={14} />
-          </button>
-        </div>
+        {!sorting && (
+          <div className="route-card-actions">
+            {target.node && forward.enabled && endpoint && (
+              <NodeLinkButton link={link} node={target.node} forward={forward} label="客户端链接" title="复制客户端链接，地址和端口已替换为此入口" />
+            )}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={forward.enabled}
+              aria-label={`${forward.enabled ? "停用" : "启用"} ${forward.name}`}
+              title={forward.enabled ? "停用转发" : "启用转发"}
+              className="switch"
+              disabled={toggling || !!errors.forwards}
+              onClick={toggleEnabled}
+            >
+              <span aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              aria-label={`编辑 ${forward.name}`}
+              title="编辑"
+              disabled={!!(errors.forwards || errors.servers || errors.nodes)}
+              onClick={() => onEdit(forward)}
+            >
+              <Pencil size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm icon-btn-danger"
+              aria-label={`删除 ${forward.name}`}
+              title="删除"
+              disabled={!!errors.forwards}
+              onClick={() => onDelete(forward)}
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
+        )}
       </div>
       {showConfig && (
         <div className={`route-card-config tone-${config.tone}`}>
           <div className="route-card-config-row">
             <Status tone={config.tone}>入口配置{config.label}</Status>
-            {canRecoverConfig && (
+            {canRecoverConfig && !sorting && (
               <button
                 type="button"
-                className="btn btn-sm"
+                className={`btn btn-sm${config.tone === "bad" ? " btn-recover" : ""}`}
                 disabled={syncing || !config.retry || !!errors.forwards}
                 onClick={resync}
               >
@@ -296,6 +301,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<ApiForward | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const groups = groupNodesByServer(data.nodes, data.servers);
   const ingressName = index.servers.get(ingress)?.name ?? "入口";
   const targetName = kind === "node" ? index.nodes.get(targetNode)?.name : kind === "server" ? index.servers.get(targetServer)?.name : host.trim();
@@ -303,6 +309,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   const moved = !!initial && ingress !== initial.ingress_server_id;
 
   function toggleNetwork(network: "tcp" | "udp") {
+    setDirty(true);
     setNetworks((current) => current.includes(network)
       ? current.filter((item) => item !== network)
       : (["tcp", "udp"] as const).filter((item) => item === network || current.includes(item)));
@@ -379,8 +386,8 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   }
 
   return (
-    <Dialog title={initial ? "编辑转发" : "添加转发"} onClose={onClose} busy={busy} wide>
-      <form onSubmit={submit}>
+    <Dialog title={initial ? "编辑转发" : "添加转发"} onClose={onClose} busy={busy} dirty={dirty && !uncertain} wide>
+      <form onSubmit={submit} onChange={() => setDirty(true)}>
         <fieldset className="dialog-body form" disabled={busy || uncertain}>
           <div className="form-grid">
             <Field label="入口服务器">
@@ -398,7 +405,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
             <Segmented
               label="目标类型"
               value={kind}
-              onChange={setKind}
+              onChange={(next) => { setDirty(true); setKind(next); }}
               options={[
                 ...(data.nodes.length ? [{ value: "node" as const, label: "协议节点" }] : []),
                 { value: "server" as const, label: "服务器端口" },
@@ -449,7 +456,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
             </div>
             <div className="field">
               <span className="field-label">引擎</span>
-              <Segmented label="转发引擎" value={engine} onChange={setEngine} options={[{ value: "realm", label: "Realm" }, { value: "sing-box", label: "sing-box" }]} />
+              <Segmented label="转发引擎" value={engine} onChange={(next) => { setDirty(true); setEngine(next); }} options={[{ value: "realm", label: "Realm" }, { value: "sing-box", label: "sing-box" }]} />
               <span className="field-hint">{engine === "realm" ? "独立进程；默认构建不支持 TCP 半关闭。" : "与本机节点共用进程；应用时现有连接可能短暂中断。"}</span>
             </div>
           </div>
@@ -464,8 +471,9 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
           )}
           <ErrorText>{error}</ErrorText>
         </fieldset>
+        <DialogGuard />
         <div className="dialog-footer">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>{uncertain ? "关闭" : "取消"}</button>
+          <DialogCancelButton disabled={busy}>{uncertain ? "关闭" : "取消"}</DialogCancelButton>
           {!uncertain && (
             <button type="submit" className="btn btn-primary" disabled={busy || !ingress}>
               {busy && <Spinner size={15} />}
