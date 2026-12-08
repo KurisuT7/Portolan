@@ -36,8 +36,14 @@ and tests over prose; when they disagree, fix the prose in the same change.
 
 ## Validate the affected path
 
-- Focused Go changes: test the affected packages; run `go vet` and `go test ./cmd/... ./internal/...`
-  for shared interfaces, cross-package changes, or a release candidate. Linux-only apply tests run in CI.
+- Local pre-commit hook (`.githooks/pre-commit`): activated automatically by `npm install` via the
+  `prepare` script, or manually for Go-only checkouts with `git config core.hooksPath .githooks`. On
+  each commit it runs `git diff --cached --check`, `gofmt -l` and `go vet` for staged Go files under
+  `cmd/` and `internal/`, `npm run lint` and `npx tsc --noEmit` for staged web/config files, and
+  `sh -n` for staged shell scripts under `scripts/` and `.githooks/`.
+- Focused Go changes: check formatting with `gofmt -l cmd internal`, test the affected packages, and
+  run `go vet` and `go test ./cmd/... ./internal/...` for shared interfaces, cross-package changes, or
+  a release candidate. Linux-only apply tests run in CI.
 - Browser-independent helpers: run the relevant `node --test` files. Console integration, routing, or
   shared UI changes require `npm run lint`, `npx tsc --noEmit`, and `npm test` (which builds the export).
 - Protocol or config-generation changes: run the integration test with `SING_BOX_BIN` set to a real

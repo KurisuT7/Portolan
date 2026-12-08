@@ -1,0 +1,96 @@
+#!/bin/sh
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+# Reject trailing whitespace and conflict markers on every commit.
+git diff --cached --check
+
+staged_all=$(git -c core.quotePath=false diff --cached --name-only)
+if [ -z "$staged_all" ]; then
+  exit 0
+fi
+
+staged_existing=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR)
+
+# Go checks: gofmt on staged Go files and go vet on affected packages under cmd/ and internal/.
+if [ -n "$staged_existing" ]; then
+  unformatted=$(
+    printf '%s\n' "$staged_existing" | while IFS= read -r file; do
+      [ -n "$file" ] || continue
+      case "$file" in
+        cmd/*.go|internal/*.go)
+          [ -f "$file" ] || continue
+          gofmt -l "$file"
+          ;;
+      esac
+    done
+  )
+  if [ -n "$unformatted" ]; then
+    printf 'pre-commit: unformatted Go files (run gofmt -w):\n%s\n' "$unformatted" >&2
+    exit 1
+  fi
+fi
+
+go_pkgs=$(
+  printf '%s\n' "$staged_all" | while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    case "$file" in
+      cmd/*.go|internal/*.go)
+        dir=$(dirname "$file")
+        if [ -d "$dir" ] && ls "$dir"/*.go >/dev/null 2>&1; then
+          printf './%s\n' "$dir"
+        fi
+        ;;
+    esac
+  done | sort -u
+)
+if [ -n "$go_pkgs" ]; then
+  old_ifs=$IFS
+  IFS='
+'
+  set -f
+  # shellcheck disable=SC2086 # newline-delimited package list
+  set -- $go_pkgs
+  set +f
+  IFS=$old_ifs
+  go vet "$@"
+fi
+
+# Web console and config checks: ESLint and TypeScript typecheck.
+run_web=$(
+  printf '%s\n' "$staged_all" | while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    case "$file" in
+      app/*|tests/*|tsconfig.json|tsconfig.*.json|eslint.config.*|.eslintrc*|*.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs)
+        echo 1
+        break
+        ;;
+    esac
+  done
+)
+if [ -n "$run_web" ]; then
+  npm run lint
+  npx tsc --noEmit
+fi
+
+# Shell syntax checks for scripts/ and .githooks/.
+if [ -n "$staged_existing" ]; then
+  printf '%s\n' "$staged_existing" | while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    case "$file" in
+      scripts/*.sh)
+        [ -f "$file" ] || continue
+        sh -n "$file"
+        ;;
+      .githooks/*)
+        [ -f "$file" ] || continue
+        case "$file" in
+          *.md|*.txt) continue ;;
+        esac
+        sh -n "$file"
+        ;;
+    esac
+  done
+fi

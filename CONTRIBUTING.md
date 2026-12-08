@@ -45,14 +45,23 @@ npm run dev
 
 ## 测试
 
+仓库自带原生 Git 钩子（`.githooks/pre-commit`），会在提交前自动执行静态检查。运行 `npm install` 时会自动启用；只改 Go 代码的开发者也可以手动启用：
+
+```bash
+git config core.hooksPath .githooks
+```
+
 提交前运行与改动相关的检查：
 
 ```bash
+test -z "$(gofmt -l cmd internal)"
 go vet ./cmd/... ./internal/...
 go test ./cmd/... ./internal/...
 npm run lint
 npx tsc --noEmit
 npm test
+for script in scripts/*.sh .githooks/pre-commit; do sh -n "$script"; done
+git diff --check
 ```
 
 `npm test` 会先构建控制台。改动协议或配置生成时，还要用真实的 sing-box 检查生成的配置：
