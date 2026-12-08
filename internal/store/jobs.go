@@ -22,19 +22,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]JobSummary, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []JobSummary{}
-	for rows.Next() {
-		var item JobSummary
-		var created, started, finished string
-		if err := rows.Scan(&item.ID, &item.ServerID, &item.Type, &item.State, &item.Result, &created, &started, &finished); err != nil {
-			return nil, err
-		}
-		item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-		item.StartedAt, _ = time.Parse(time.RFC3339Nano, started)
-		item.FinishedAt, _ = time.Parse(time.RFC3339Nano, finished)
-		items = append(items, item)
-	}
-	return items, rows.Err()
+	return readJobSummaries(rows)
 }
 
 // LatestSyncs is independent of the bounded activity log. Every server gets its
@@ -53,16 +41,13 @@ func (s *Store) LatestSyncs(ctx context.Context) ([]JobSummary, error) {
 	defer rows.Close()
 	items := []JobSummary{}
 	for rows.Next() {
-		var item JobSummary
-		var created, started, finished string
+		var revision int64
 		var applied sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.ServerID, &item.Type, &item.State, &item.Result, &created, &started, &finished,
-			&item.Revision, &applied); err != nil {
+		item, err := scanJobSummary(rows, &revision, &applied)
+		if err != nil {
 			return nil, err
 		}
-		item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-		item.StartedAt, _ = time.Parse(time.RFC3339Nano, started)
-		item.FinishedAt, _ = time.Parse(time.RFC3339Nano, finished)
+		item.Revision = revision
 		switch {
 		case !applied.Valid || item.Revision == 0:
 		case applied.Int64 == item.Revision:
@@ -164,14 +149,31 @@ func (s *Store) EnqueueForwardProbe(ctx context.Context, forwardID string) (JobS
 }
 
 func (s *Store) GetJobSummary(ctx context.Context, jobID string) (JobSummary, error) {
-	var item JobSummary
-	var created, started, finished string
-	err := s.db.QueryRowContext(ctx, `SELECT id,server_id,type,state,result,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')
-	  FROM jobs WHERE id=?`, jobID).Scan(&item.ID, &item.ServerID, &item.Type, &item.State, &item.Result, &created, &started, &finished)
+	item, err := scanJobSummary(s.db.QueryRowContext(ctx, `SELECT id,server_id,type,state,result,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')
+	  FROM jobs WHERE id=?`, jobID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return JobSummary{}, ErrNotFound
 	}
-	if err != nil {
+	return item, err
+}
+
+func readJobSummaries(rows *sql.Rows) ([]JobSummary, error) {
+	items := []JobSummary{}
+	for rows.Next() {
+		item, err := scanJobSummary(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func scanJobSummary(row interface{ Scan(...any) error }, extra ...any) (JobSummary, error) {
+	var item JobSummary
+	var created, started, finished string
+	dest := append([]any{&item.ID, &item.ServerID, &item.Type, &item.State, &item.Result, &created, &started, &finished}, extra...)
+	if err := row.Scan(dest...); err != nil {
 		return JobSummary{}, err
 	}
 	item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)

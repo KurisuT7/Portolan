@@ -111,17 +111,5 @@ func (s *Store) LatestUpdates(ctx context.Context) ([]JobSummary, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []JobSummary{}
-	for rows.Next() {
-		var item JobSummary
-		var created, started, finished string
-		if err := rows.Scan(&item.ID, &item.ServerID, &item.Type, &item.State, &item.Result, &created, &started, &finished); err != nil {
-			return nil, err
-		}
-		item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-		item.StartedAt, _ = time.Parse(time.RFC3339Nano, started)
-		item.FinishedAt, _ = time.Parse(time.RFC3339Nano, finished)
-		items = append(items, item)
-	}
-	return items, rows.Err()
+	return readJobSummaries(rows)
 }

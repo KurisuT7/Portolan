@@ -551,3 +551,114 @@ func TestMigrationRepairsLegacyDiscoveredProfiles(t *testing.T) {
 		t.Fatalf("legacy discovered profile was not repaired: %q", profile)
 	}
 }
+
+func TestJobSummaryQueriesAndEmptySlices(t *testing.T) {
+	t.Parallel()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{25}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(filepath.Join(t.TempDir(), "job-summaries.db"), secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	ctx := context.Background()
+
+	// Empty queries must return non-nil empty slices for JSON [] encoding.
+	jobs, err := database.ListJobs(ctx, 10)
+	if err != nil || jobs == nil || len(jobs) != 0 {
+		t.Fatalf("ListJobs empty = %#v err=%v", jobs, err)
+	}
+	syncs, err := database.LatestSyncs(ctx)
+	if err != nil || syncs == nil || len(syncs) != 0 {
+		t.Fatalf("LatestSyncs empty = %#v err=%v", syncs, err)
+	}
+	updates, err := database.LatestUpdates(ctx)
+	if err != nil || updates == nil || len(updates) != 0 {
+		t.Fatalf("LatestUpdates empty = %#v err=%v", updates, err)
+	}
+	if _, err := database.GetJobSummary(ctx, "job_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetJobSummary missing = %v, want ErrNotFound", err)
+	}
+
+	server, _, err := database.CreateServer(ctx, model.Server{Name: "Summary test", Address: "198.51.100.25"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Enqueue a pending sync job and verify blank timestamps parse to zero values.
+	if err := database.EnqueueSync(ctx, server.ID); err != nil {
+		t.Fatal(err)
+	}
+	syncs, err = database.LatestSyncs(ctx)
+	if err != nil || len(syncs) != 1 {
+		t.Fatalf("LatestSyncs pending = %#v err=%v", syncs, err)
+	}
+	pendingSync := syncs[0]
+	if pendingSync.ServerID != server.ID || pendingSync.Type != "sync" || pendingSync.State != "pending" ||
+		pendingSync.Revision == 0 || pendingSync.Applied != "" ||
+		pendingSync.CreatedAt.IsZero() || !pendingSync.StartedAt.IsZero() || !pendingSync.FinishedAt.IsZero() {
+		t.Fatalf("unexpected pending sync summary: %#v", pendingSync)
+	}
+	gotPending, err := database.GetJobSummary(ctx, pendingSync.ID)
+	if err != nil || gotPending.ID != pendingSync.ID || gotPending.CreatedAt.IsZero() ||
+		!gotPending.StartedAt.IsZero() || !gotPending.FinishedAt.IsZero() {
+		t.Fatalf("GetJobSummary pending = %#v err=%v", gotPending, err)
+	}
+
+	// Start and complete the sync job, then report runtime status to exercise Applied comparisons.
+	syncJob, err := database.NextJob(ctx, server.ID)
+	if err != nil || syncJob == nil || syncJob.ID != pendingSync.ID {
+		t.Fatalf("NextJob sync = %#v err=%v", syncJob, err)
+	}
+	runningSync, err := database.GetJobSummary(ctx, syncJob.ID)
+	if err != nil || runningSync.State != "running" || runningSync.StartedAt.IsZero() || !runningSync.FinishedAt.IsZero() {
+		t.Fatalf("GetJobSummary running = %#v err=%v", runningSync, err)
+	}
+	if err := database.CompleteJob(ctx, server.ID, syncJob.ID, true, "applied"); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SaveRuntimeStatus(ctx, server.ID, model.RuntimeStatus{AppliedRevision: pendingSync.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	syncs, err = database.LatestSyncs(ctx)
+	if err != nil || len(syncs) != 1 || syncs[0].State != "succeeded" || syncs[0].Result != "applied" ||
+		syncs[0].Applied != "current" || syncs[0].StartedAt.IsZero() || syncs[0].FinishedAt.IsZero() {
+		t.Fatalf("LatestSyncs completed = %#v err=%v", syncs, err)
+	}
+
+	// Enqueue and complete a core update job and verify LatestUpdates and ListJobs.
+	if err := database.SetCoreTarget(ctx, model.CoreTarget{
+		Core: model.CoreSingBox, Version: "1.14.3", SHA256: map[string]string{"amd64": "a", "arm64": "b"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	queuedUpdate, err := database.EnqueueCoreUpdate(ctx, server.ID, model.CoreSingBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateJob, err := database.NextJob(ctx, server.ID)
+	if err != nil || updateJob == nil || updateJob.ID != queuedUpdate.ID {
+		t.Fatalf("NextJob update = %#v err=%v", updateJob, err)
+	}
+	if err := database.CompleteJob(ctx, server.ID, updateJob.ID, true, "updated"); err != nil {
+		t.Fatal(err)
+	}
+
+	updates, err = database.LatestUpdates(ctx)
+	if err != nil || len(updates) != 1 || updates[0].ID != updateJob.ID || updates[0].State != "succeeded" ||
+		updates[0].Result != "updated" || updates[0].CreatedAt.IsZero() || updates[0].StartedAt.IsZero() || updates[0].FinishedAt.IsZero() {
+		t.Fatalf("LatestUpdates completed = %#v err=%v", updates, err)
+	}
+
+	jobs, err = database.ListJobs(ctx, 10)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("ListJobs = %#v err=%v", jobs, err)
+	}
+	for _, job := range jobs {
+		if job.CreatedAt.IsZero() || job.StartedAt.IsZero() || job.FinishedAt.IsZero() {
+			t.Fatalf("ListJobs item missing parsed timestamps: %#v", job)
+		}
+	}
+}
