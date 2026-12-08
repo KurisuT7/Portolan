@@ -14,6 +14,14 @@ sing_box_url=""
 sing_box_sha256=""
 realm_url=""
 realm_sha256=""
+agent_unit_url=""
+agent_unit_sha256=""
+sing_box_unit_url=""
+sing_box_unit_sha256=""
+realm_unit_url=""
+realm_unit_sha256=""
+units_dir=""
+units_dir_set=false
 
 usage() {
   cat <<'EOF'
@@ -21,13 +29,19 @@ Usage:
   install-agent.sh --panel https://panel.example.com --token ONE_TIME_TOKEN \
     (--agent-url HTTPS_URL | --agent-file LOCAL_PATH) --agent-sha256 SHA256 \
     --sing-box-url HTTPS_URL --sing-box-sha256 SHA256 \
-    --realm-url HTTPS_URL --realm-sha256 SHA256
+    --realm-url HTTPS_URL --realm-sha256 SHA256 \
+    (--units-dir LOCAL_DIR | \
+     --agent-unit-url HTTPS_URL --agent-unit-sha256 SHA256 \
+     --sing-box-unit-url HTTPS_URL --sing-box-unit-sha256 SHA256 \
+     --realm-unit-url HTTPS_URL --realm-unit-sha256 SHA256)
 
 The panel's install command fills in every value, including the sing-box and
-Realm archives of the versions selected in the panel. The enrollment token is
-one-use and expires after 20 minutes. The installer supports Linux x86_64 and
-aarch64 with systemd. Running it again upgrades an installed Agent and its
-cores. Existing non-Portolan services are never modified.
+Realm archives of the versions selected in the panel and the canonical node
+systemd unit files. For local runs from a checkout, --units-dir defaults to
+../ops/systemd when unit URLs are omitted. The enrollment token is one-use and
+expires after 20 minutes. The installer supports Linux x86_64 and aarch64 with
+systemd. Running it again upgrades an installed Agent and its cores. Existing
+non-Portolan services are never modified.
 EOF
 }
 
@@ -51,6 +65,13 @@ while [ "$#" -gt 0 ]; do
     --sing-box-sha256) need_value "$@"; sing_box_sha256=$2; shift 2 ;;
     --realm-url) need_value "$@"; realm_url=$2; shift 2 ;;
     --realm-sha256) need_value "$@"; realm_sha256=$2; shift 2 ;;
+    --agent-unit-url) need_value "$@"; agent_unit_url=$2; shift 2 ;;
+    --agent-unit-sha256) need_value "$@"; agent_unit_sha256=$2; shift 2 ;;
+    --sing-box-unit-url) need_value "$@"; sing_box_unit_url=$2; shift 2 ;;
+    --sing-box-unit-sha256) need_value "$@"; sing_box_unit_sha256=$2; shift 2 ;;
+    --realm-unit-url) need_value "$@"; realm_unit_url=$2; shift 2 ;;
+    --realm-unit-sha256) need_value "$@"; realm_unit_sha256=$2; shift 2 ;;
+    --units-dir) need_value "$@"; units_dir=$2; units_dir_set=true; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -76,6 +97,44 @@ fi
 for url in "$sing_box_url" "$realm_url" ${agent_url:+"$agent_url"}; do
   case "$url" in https://*) ;; *) die "Agent, sing-box and Realm URLs must use HTTPS" ;; esac
 done
+has_unit_urls=false
+if [ -n "$agent_unit_url" ] || [ -n "$agent_unit_sha256" ] ||
+  [ -n "$sing_box_unit_url" ] || [ -n "$sing_box_unit_sha256" ] ||
+  [ -n "$realm_unit_url" ] || [ -n "$realm_unit_sha256" ]; then
+  has_unit_urls=true
+fi
+if [ "$units_dir_set" = true ] && [ "$has_unit_urls" = true ]; then
+  die "use either --units-dir or --*-unit-url/--*-unit-sha256"
+fi
+if [ "$has_unit_urls" = true ]; then
+  if [ -z "$agent_unit_url" ] || [ -z "$agent_unit_sha256" ] ||
+    [ -z "$sing_box_unit_url" ] || [ -z "$sing_box_unit_sha256" ] ||
+    [ -z "$realm_unit_url" ] || [ -z "$realm_unit_sha256" ]; then
+    die "all --*-unit-url and --*-unit-sha256 flags are required when downloading systemd units"
+  fi
+  for url in "$agent_unit_url" "$sing_box_unit_url" "$realm_unit_url"; do
+    case "$url" in https://*) ;; *) die "systemd unit URLs must use HTTPS" ;; esac
+  done
+  for checksum in "$agent_unit_sha256" "$sing_box_unit_sha256" "$realm_unit_sha256"; do
+    printf '%s' "$checksum" | grep -Eq '^[0-9a-fA-F]{64}$' || die "every --*-sha256 value must be a SHA-256 digest"
+  done
+else
+  if [ "$units_dir_set" != true ]; then
+    script_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)
+    if [ -n "$script_dir" ] && [ -d "$script_dir/../ops/systemd" ] &&
+      [ -f "$script_dir/../ops/systemd/portolan-agent.service" ] &&
+      [ -f "$script_dir/../ops/systemd/portolan-sing-box.service" ] &&
+      [ -f "$script_dir/../ops/systemd/portolan-realm@.service" ]; then
+      units_dir="$script_dir/../ops/systemd"
+    else
+      die "systemd unit sources are required: pass --*-unit-url/--*-unit-sha256 or --units-dir"
+    fi
+  fi
+  [ -d "$units_dir" ] || die "units directory does not exist: $units_dir"
+  for unit_name in portolan-agent.service portolan-sing-box.service portolan-realm@.service; do
+    [ -f "$units_dir/$unit_name" ] || die "missing systemd unit in $units_dir: $unit_name"
+  done
+fi
 case "$(uname -m)" in
   x86_64|amd64|aarch64|arm64) ;;
   *) die "unsupported architecture: $(uname -m)" ;;
@@ -117,6 +176,23 @@ else
 fi
 verify "$agent_binary" "$(printf '%s' "$agent_sha256" | tr 'A-F' 'a-f')"
 
+mkdir -p "$tmp_dir/units"
+agent_unit="$tmp_dir/units/portolan-agent.service"
+sing_box_unit="$tmp_dir/units/portolan-sing-box.service"
+realm_unit="$tmp_dir/units/portolan-realm@.service"
+if [ -n "$units_dir" ]; then
+  cp -- "$units_dir/portolan-agent.service" "$agent_unit"
+  cp -- "$units_dir/portolan-sing-box.service" "$sing_box_unit"
+  cp -- "$units_dir/portolan-realm@.service" "$realm_unit"
+else
+  download "$agent_unit_url" "$agent_unit"
+  verify "$agent_unit" "$(printf '%s' "$agent_unit_sha256" | tr 'A-F' 'a-f')"
+  download "$sing_box_unit_url" "$sing_box_unit"
+  verify "$sing_box_unit" "$(printf '%s' "$sing_box_unit_sha256" | tr 'A-F' 'a-f')"
+  download "$realm_unit_url" "$realm_unit"
+  verify "$realm_unit" "$(printf '%s' "$realm_unit_sha256" | tr 'A-F' 'a-f')"
+fi
+
 mkdir -p "$tmp_dir/sing" "$tmp_dir/realm"
 tar -xzf "$sing_archive" -C "$tmp_dir/sing"
 tar -xzf "$realm_archive" -C "$tmp_dir/realm"
@@ -152,93 +228,9 @@ install -d -o root -g portolan -m 2770 /etc/portolan /etc/portolan/runtime
 install -o root -g root -m 0755 "$agent_binary" /usr/local/lib/portolan/portolan-agent
 install -o root -g root -m 0755 "$sing_binary" /usr/local/lib/portolan/sing-box
 install -o root -g root -m 0755 "$realm_binary" /usr/local/lib/portolan/realm
-
-cat >/etc/systemd/system/portolan-agent.service <<'EOF'
-[Unit]
-Description=Portolan desired-state agent
-After=network-online.target
-Wants=network-online.target
-[Service]
-Type=simple
-User=root
-Group=root
-UMask=0027
-ExecStart=/usr/local/lib/portolan/portolan-agent run --config /etc/portolan/agent.json
-Restart=always
-RestartSec=5s
-TimeoutStopSec=20s
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=yes
-ProtectSystem=strict
-ReadWritePaths=/etc/portolan /usr/local/lib/portolan
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-LockPersonality=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-[Install]
-WantedBy=multi-user.target
-EOF
-
-cat >/etc/systemd/system/portolan-sing-box.service <<'EOF'
-[Unit]
-Description=Portolan managed sing-box core
-After=network-online.target
-Wants=network-online.target
-[Service]
-Type=simple
-User=portolan
-Group=portolan
-UMask=0027
-ExecStartPre=/usr/local/lib/portolan/sing-box check -c /etc/portolan/runtime/current/sing-box/00-base.json -C /etc/portolan/runtime/current/sing-box/conf.d
-ExecStart=/usr/local/lib/portolan/sing-box run -c /etc/portolan/runtime/current/sing-box/00-base.json -C /etc/portolan/runtime/current/sing-box/conf.d
-Restart=on-failure
-RestartSec=3s
-LimitNOFILE=1048576
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=yes
-ProtectSystem=strict
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-LockPersonality=yes
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-[Install]
-WantedBy=multi-user.target
-EOF
-
-cat >/etc/systemd/system/portolan-realm@.service <<'EOF'
-[Unit]
-Description=Portolan Realm forwarding instance %i
-After=network-online.target
-Wants=network-online.target
-[Service]
-Type=simple
-User=portolan
-Group=portolan
-UMask=0027
-ExecStart=/usr/local/lib/portolan/realm -c /etc/portolan/runtime/current/realm/%i.toml
-Restart=on-failure
-RestartSec=2s
-LimitNOFILE=1048576
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=yes
-ProtectSystem=strict
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-LockPersonality=yes
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-[Install]
-WantedBy=multi-user.target
-EOF
+install -o root -g root -m 0644 "$agent_unit" /etc/systemd/system/portolan-agent.service
+install -o root -g root -m 0644 "$sing_box_unit" /etc/systemd/system/portolan-sing-box.service
+install -o root -g root -m 0644 "$realm_unit" /etc/systemd/system/portolan-realm@.service
 
 # Node and forward traffic is counted by the nft command. Install the
 # distribution's nftables package when it is missing. The package's own

@@ -33,6 +33,21 @@ func (s *Server) agentBootstrap(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
+	agentUnitSHA, err := fileSHA256(filepath.Join(s.downloadsDir, "portolan-agent.service"))
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	singBoxUnitSHA, err := fileSHA256(filepath.Join(s.downloadsDir, "portolan-sing-box.service"))
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	realmUnitSHA, err := fileSHA256(filepath.Join(s.downloadsDir, "portolan-realm@.service"))
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
 	targets, err := s.store.CoreTargets(r.Context())
 	if err != nil {
 		s.internalError(w, err)
@@ -58,9 +73,12 @@ curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.
 sh "$tmp" --panel '%[8]s' --token '%[9]s' \
   --agent-url "%[7]s/portolan-agent-linux-$arch" --agent-sha256 "$agent_sha" \
   --sing-box-url "%[7]s/cores/sing-box/$arch" --sing-box-sha256 "$sing_box_sha" \
-  --realm-url "%[7]s/cores/realm/$arch" --realm-sha256 "$realm_sha"
+  --realm-url "%[7]s/cores/realm/$arch" --realm-sha256 "$realm_sha" \
+  --agent-unit-url "%[7]s/portolan-agent.service" --agent-unit-sha256 '%[10]s' \
+  --sing-box-unit-url "%[7]s/portolan-sing-box.service" --sing-box-unit-sha256 '%[11]s' \
+  --realm-unit-url "%[7]s/portolan-realm@.service" --realm-unit-sha256 '%[12]s'
 `, agentAMD64, agentARM64, singBox.SHA256["amd64"], singBox.SHA256["arm64"], realm.SHA256["amd64"], realm.SHA256["arm64"],
-		downloadBase, baseURL, token)
+		downloadBase, baseURL, token, agentUnitSHA, singBoxUnitSHA, realmUnitSHA)
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(script))

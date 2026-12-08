@@ -185,7 +185,8 @@ else
 fi
 for file in portolan-panel portolan-runtime-import install-panel.sh portolan-panel.service \
   portolan-panel-update.service portolan-panel-update.path downloads/install-agent.sh \
-  downloads/portolan-agent-linux-amd64 downloads/portolan-agent-linux-arm64; do
+  downloads/portolan-agent-linux-amd64 downloads/portolan-agent-linux-arm64 \
+  downloads/portolan-agent.service downloads/portolan-sing-box.service downloads/portolan-realm@.service; do
   [ -f "$source_dir/$file" ] || die "the release is missing $file"
 done
 "$source_dir/portolan-panel" version >/dev/null 2>&1 || die "the panel binary does not run on this host"
@@ -250,6 +251,9 @@ install -o root -g root -m 0755 "$source_dir/portolan-runtime-import" "$prefix/p
 install -o root -g root -m 0755 "$source_dir/install-panel.sh" "$prefix/install-panel.sh"
 for file in install-agent.sh portolan-agent-linux-amd64 portolan-agent-linux-arm64; do
   install -o root -g root -m 0755 "$source_dir/downloads/$file" "$prefix/downloads/$file"
+done
+for file in portolan-agent.service portolan-sing-box.service portolan-realm@.service; do
+  install -o root -g root -m 0644 "$source_dir/downloads/$file" "$prefix/downloads/$file"
 done
 install -o root -g root -m 0644 "$source_dir/portolan-panel.service" "$unit"
 for file in $update_units; do

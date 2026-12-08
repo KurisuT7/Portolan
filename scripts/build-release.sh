@@ -75,11 +75,15 @@ for arch in amd64 arm64; do
   cp scripts/install-agent.sh "$stage/downloads/install-agent.sh"
   cp "$out/bin/amd64/portolan-agent" "$stage/downloads/portolan-agent-linux-amd64"
   cp "$out/bin/arm64/portolan-agent" "$stage/downloads/portolan-agent-linux-arm64"
+  cp ops/systemd/portolan-agent.service ops/systemd/portolan-sing-box.service \
+    ops/systemd/portolan-realm@.service "$stage/downloads/"
   cp "$out/install-panel.sh" ops/systemd/portolan-panel.service ops/systemd/portolan-panel-update.service \
     ops/systemd/portolan-panel-update.path ops/Caddyfile.example \
     LICENSE README.md "$out/THIRD_PARTY_LICENSES" "$stage/"
   chmod 0755 "$stage/portolan-panel" "$stage/portolan-runtime-import" "$stage/install-panel.sh" \
     "$stage/downloads/install-agent.sh" "$stage/downloads/portolan-agent-linux-amd64" "$stage/downloads/portolan-agent-linux-arm64"
+  chmod 0644 "$stage/downloads/portolan-agent.service" "$stage/downloads/portolan-sing-box.service" \
+    "$stage/downloads/portolan-realm@.service"
   tar -C "$out/stage" --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
 done
 (cd "$out" && sha256sum -- *.tar.gz install-panel.sh >SHA256SUMS)

@@ -25,9 +25,11 @@ and tests over prose; when they disagree, fix the prose in the same change.
 - Go entry points are under `cmd/`; implementation packages are under `internal/`. The console is under
   `app/`, with browser-independent helpers in `app/lib/` and Node tests under `tests/`. The panel embeds
   the static export through `internal/webui`.
-- `scripts/install-agent.sh` and `ops/systemd/` describe the same installed node services, and
-  `scripts/install-panel.sh` installs `ops/systemd/portolan-panel.service`. When changing one surface,
-  inspect the other and keep `tests/install-agent.test.mjs` and the CI install job aligned.
+- `ops/systemd/` is the single source of truth for both panel and node systemd units:
+  `scripts/install-panel.sh` installs the panel units and stages the node units for panel downloads,
+  and `scripts/install-agent.sh` installs the node units from panel downloads or `--units-dir`.
+  When changing unit files or installer packaging, keep `tests/install-agent.test.mjs` and the CI
+  install job aligned.
 - Do not hand-edit generated output such as `node_modules/`, `dist/`, `.vinext/`, `release/`, or the
   copied console in `internal/webui/dist/`. Regenerate it with `npm run build` or
   `scripts/build-release.sh`.

@@ -105,8 +105,15 @@ func TestAgentBootstrapReturnsToShellForTemporaryFileCleanup(t *testing.T) {
 	t.Parallel()
 	server := newTestServer(t)
 	downloads := t.TempDir()
-	for _, name := range []string{"portolan-agent-linux-amd64", "portolan-agent-linux-arm64"} {
-		if err := os.WriteFile(filepath.Join(downloads, name), []byte("agent-binary"), 0o600); err != nil {
+	files := map[string]string{
+		"portolan-agent-linux-amd64": "agent-binary",
+		"portolan-agent-linux-arm64": "agent-binary",
+		"portolan-agent.service":     "[Unit]\nDescription=agent\n",
+		"portolan-sing-box.service":  "[Unit]\nDescription=sing-box\n",
+		"portolan-realm@.service":    "[Unit]\nDescription=realm\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(downloads, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -146,11 +153,51 @@ func TestAgentBootstrapReturnsToShellForTemporaryFileCleanup(t *testing.T) {
 	if !bytes.Contains(body, []byte(`sh "$tmp" --panel`)) {
 		t.Fatal("bootstrap does not invoke the downloaded installer")
 	}
-	for _, want := range []string{"sing_box_sha=" + strings.Repeat("b", 64), "realm_sha=" + strings.Repeat("c", 64),
-		`--sing-box-url "https://panel.example.com/api/v1/agent/downloads/` + token + `/cores/sing-box/$arch"`} {
+	agentUnitSHA, err := fileSHA256(filepath.Join(downloads, "portolan-agent.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	singBoxUnitSHA, err := fileSHA256(filepath.Join(downloads, "portolan-sing-box.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	realmUnitSHA, err := fileSHA256(filepath.Join(downloads, "portolan-realm@.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloadBase := "https://panel.example.com/api/v1/agent/downloads/" + token
+	for _, want := range []string{
+		"sing_box_sha=" + strings.Repeat("b", 64),
+		"realm_sha=" + strings.Repeat("c", 64),
+		`--sing-box-url "` + downloadBase + `/cores/sing-box/$arch"`,
+		`--agent-unit-url "` + downloadBase + `/portolan-agent.service" --agent-unit-sha256 '` + agentUnitSHA + `'`,
+		`--sing-box-unit-url "` + downloadBase + `/portolan-sing-box.service" --sing-box-unit-sha256 '` + singBoxUnitSHA + `'`,
+		`--realm-unit-url "` + downloadBase + `/portolan-realm@.service" --realm-unit-sha256 '` + realmUnitSHA + `'`,
+	} {
 		if !bytes.Contains(body, []byte(want)) {
 			t.Fatalf("bootstrap is missing %q:\n%s", want, body)
 		}
+	}
+
+	for _, unitName := range []string{"portolan-agent.service", "portolan-sing-box.service", "portolan-realm@.service"} {
+		unitReq := httptest.NewRequest(http.MethodGet, "/api/v1/agent/downloads/"+token+"/"+unitName, nil)
+		unitRec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(unitRec, unitReq)
+		if unitRec.Code != http.StatusOK {
+			t.Fatalf("download for %s returned %d: %s", unitName, unitRec.Code, unitRec.Body.String())
+		}
+		if unitRec.Body.String() != files[unitName] {
+			t.Fatalf("download for %s returned %q, want %q", unitName, unitRec.Body.String(), files[unitName])
+		}
+	}
+
+	if err := os.Remove(filepath.Join(downloads, "portolan-realm@.service")); err != nil {
+		t.Fatal(err)
+	}
+	missingUnitRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(missingUnitRec, httptest.NewRequest(http.MethodGet, "/api/v1/agent/bootstrap/"+token, nil))
+	if missingUnitRec.Code != http.StatusInternalServerError {
+		t.Fatalf("bootstrap with missing unit returned %d, want 500", missingUnitRec.Code)
 	}
 }
 

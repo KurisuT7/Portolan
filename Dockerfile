@@ -11,6 +11,7 @@ COPY --chmod=0755 release/bin/${TARGETARCH}/portolan-panel release/bin/${TARGETA
 COPY --chmod=0755 scripts/install-agent.sh /usr/local/lib/portolan-panel/downloads/install-agent.sh
 COPY --chmod=0755 release/bin/amd64/portolan-agent /usr/local/lib/portolan-panel/downloads/portolan-agent-linux-amd64
 COPY --chmod=0755 release/bin/arm64/portolan-agent /usr/local/lib/portolan-panel/downloads/portolan-agent-linux-arm64
+COPY --chmod=0644 ops/systemd/portolan-agent.service ops/systemd/portolan-sing-box.service ops/systemd/portolan-realm@.service /usr/local/lib/portolan-panel/downloads/
 COPY LICENSE release/THIRD_PARTY_LICENSES /usr/share/doc/portolan/
 # A named volume copies this directory's owner, so the panel can write to it.
 COPY --from=state --chown=65532:65532 /state /var/lib/portolan-panel
