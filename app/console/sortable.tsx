@@ -55,15 +55,25 @@ export function SortableGrid<T extends Item>({ className, items, sorting, onMove
 }
 
 function SortableCard({ id, label, sorting, children }: { id: string; label: string; sorting: boolean; children: ReactNode }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id });
   return (
     <div
       ref={setNodeRef}
       className={`sortable${isDragging ? " is-dragging" : ""}`}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      {...(sorting ? { ...attributes, ...listeners, "aria-label": label } : {})}
     >
-      <span className="sort-grip" aria-hidden="true"><GripHorizontal size={16} /></span>
+      {sorting && (
+        <button
+          type="button"
+          ref={setActivatorNodeRef}
+          className="sort-handle"
+          {...attributes}
+          {...listeners}
+          aria-label={`${label}，拖动排序`}
+        >
+          <span className="sort-grip" aria-hidden="true"><GripHorizontal size={16} /></span>
+        </button>
+      )}
       <div className="sortable-body" inert={sorting}>{children}</div>
     </div>
   );

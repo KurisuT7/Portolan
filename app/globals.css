@@ -332,6 +332,7 @@ kbd { padding: 1px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--li
 }
 .search-trigger:hover { border-color: var(--line-2); color: var(--text-2); }
 .search-trigger kbd { margin-left: auto; }
+.search-trigger kbd::before { content: attr(data-shortcut); }
 .sync {
   display: inline-flex;
   align-items: center;
@@ -590,16 +591,18 @@ kbd { padding: 1px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--li
 .server-card .card-link { font-size: 16px; }
 .server-card .sub { margin-top: 2px; }
 .server-card .copyable .mono { color: var(--text); font-size: 13px; }
-/* While sorting, the whole card is the drag handle and its content is inert. */
+/* While sorting, a transparent overlay button covers the card and its content is inert. */
 .sortable,
 .sortable-body { display: grid; min-width: 0; }
 .sortable { position: relative; border-radius: 18px; }
+.sort-handle { position: absolute; inset: 0; z-index: 2; border: 0; border-radius: inherit; padding: 0; background: transparent; cursor: grab; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .sort-grip { position: absolute; top: 2px; left: 50%; z-index: 2; display: flex; color: var(--text-3); opacity: 0; transform: translateX(-50%); pointer-events: none; transition: opacity 0.15s; }
 .is-sorting .sort-grip { opacity: 1; }
 .is-sorting > .sortable { cursor: grab; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .is-sorting .route-card,
 .is-sorting .server-card { border-color: var(--line-2); }
 .sortable.is-dragging { z-index: 3; cursor: grabbing; }
+.sortable.is-dragging .sort-handle { cursor: grabbing; }
 .sortable.is-dragging .route-card,
 .sortable.is-dragging .server-card { border-color: var(--line-3); box-shadow: var(--shadow-lg); transform: scale(1.02); }
 @media (hover: hover) {

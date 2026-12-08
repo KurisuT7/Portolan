@@ -342,17 +342,22 @@ function Header({ route, control, panelUpdate, onSearch, onSecurity, onUpdate }:
           ))}
         </nav>
         <div className="topbar-actions">
-          <button className="search-trigger" onClick={onSearch} aria-label="搜索与命令">
+          <button
+            className="search-trigger"
+            onClick={onSearch}
+            aria-label="搜索与命令"
+            aria-keyshortcuts="Control+K Meta+K"
+          >
             <Search size={15} aria-hidden="true" />
             <span>搜索</span>
-            <kbd>⌘K</kbd>
+            <kbd aria-hidden="true" data-shortcut="⌘K" />
           </button>
           <button
             className={`sync tone-${tone}`}
             disabled={control.refreshing}
             onClick={() => void control.refresh()}
             title={control.syncedAt ? `最近同步 ${clockLabel(control.syncedAt)}，点击刷新` : "刷新"}
-            aria-label="刷新数据"
+            aria-label={`${syncLabel}，刷新数据`}
           >
             <i aria-hidden="true" />
             <span>{syncLabel}</span>
