@@ -268,6 +268,7 @@ export class PortolanApi {
   private csrf = "";
   // Panel clock minus browser clock, measured from the last server list.
   private clockOffset = 0;
+  onUnauthorized?: () => void;
 
   // Current time on the panel clock; heartbeat, probe and job timestamps are written with it.
   panelNow() {
@@ -554,6 +555,9 @@ export class PortolanApi {
           retryAfter = body.retry_after ?? 0;
         } catch (error) {
           if (controller.signal.aborted || init.signal?.aborted) throw error;
+        }
+        if (response.status === 401 && includeCSRF) {
+          this.onUnauthorized?.();
         }
         throw new ApiError(response.status, message, code, retryAfter);
       }
