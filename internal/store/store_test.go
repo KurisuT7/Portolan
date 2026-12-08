@@ -43,9 +43,12 @@ func TestEnrollmentDesiredStateAndJobLifecycle(t *testing.T) {
 	if err != nil || enrolled.Address != "203.0.113.10" {
 		t.Fatalf("an explicit address must not be overwritten during enrollment: %#v err=%v", enrolled, err)
 	}
-	authenticated, err := database.AuthenticateAgent(ctx, serverID, agentToken)
+	authState, authenticated, err := database.AuthenticateAgent(ctx, serverID, agentToken)
 	if err != nil || !authenticated {
 		t.Fatalf("agent authentication failed: ok=%v err=%v", authenticated, err)
+	}
+	if authState.AgentStatus != "online" || authState.LastSeenAt.IsZero() {
+		t.Fatalf("unexpected auth state after enrollment: %#v", authState)
 	}
 	_, err = database.CreateNode(ctx, model.Node{
 		ServerID: serverID, Name: "SS 2022", Protocol: model.ProtocolShadowsocks, ListenPort: 22443, Enabled: true,
@@ -549,5 +552,87 @@ func TestMigrationRepairsLegacyDiscoveredProfiles(t *testing.T) {
 	}
 	if profile != "外部 · 2022-blake3-aes-128-gcm" {
 		t.Fatalf("legacy discovered profile was not repaired: %q", profile)
+	}
+}
+
+func TestAuthenticateAgentReturnsStateAndUsesPrimaryKey(t *testing.T) {
+	t.Parallel()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{29}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(filepath.Join(t.TempDir(), "auth-state.db"), secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	ctx := context.Background()
+
+	created, enrollmentToken, err := database.CreateServer(ctx, model.Server{Name: "Auth Edge", Region: "JP"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverID, agentToken, err := database.Enroll(ctx, enrollmentToken, "198.51.100.31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.UpdateAgentNetwork(ctx, serverID, AgentNetworkUpdate{
+		AddressesKnown: true,
+		IPv4Address:    "198.51.100.31",
+		IPv6Address:    "2001:db8::31",
+		EgressKnown:    true,
+		EgressIPv4:     true,
+		EgressIPv6:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	state, ok, err := database.AuthenticateAgent(ctx, serverID, agentToken)
+	if err != nil || !ok {
+		t.Fatalf("AuthenticateAgent valid failed: ok=%v err=%v", ok, err)
+	}
+	if state.IPv4Address != "198.51.100.31" || state.IPv6Address != "2001:db8::31" ||
+		!state.EgressIPv4 || !state.EgressIPv6 || state.Region != "JP" ||
+		state.AgentStatus != "online" || state.LastSeenAt.IsZero() {
+		t.Fatalf("unexpected auth state: %#v", state)
+	}
+
+	// Invalid credentials return ok=false with zero state.
+	badState, ok, err := database.AuthenticateAgent(ctx, serverID, "wrong-token")
+	if err != nil || ok || badState != (AgentAuthState{}) {
+		t.Fatalf("AuthenticateAgent invalid = (%#v, %v, %v), want zero/false/nil", badState, ok, err)
+	}
+
+	// Empty or invalid last_seen_at parses as zero time without failing auth.
+	if _, err := database.db.ExecContext(ctx, `UPDATE servers SET last_seen_at='not-a-timestamp' WHERE id=?`, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	state, ok, err = database.AuthenticateAgent(ctx, serverID, agentToken)
+	if err != nil || !ok || !state.LastSeenAt.IsZero() {
+		t.Fatalf("AuthenticateAgent invalid last_seen_at = (%#v, %v, %v)", state, ok, err)
+	}
+
+	// Verify the auth query uses the servers primary key index and does not join agent_runtime.
+	rows, err := database.db.QueryContext(ctx,
+		`EXPLAIN QUERY PLAN SELECT ipv4_address,ipv6_address,egress_ipv4,egress_ipv6,region,agent_status,COALESCE(last_seen_at,'')
+		 FROM servers WHERE id=? AND agent_token_hash=?`, serverID, tokenHash(agentToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(details) != 1 || !contains(details[0], "SEARCH servers USING INDEX sqlite_autoindex_servers_1 (id=?)") {
+		t.Fatalf("unexpected query plan: %#v", details)
 	}
 }

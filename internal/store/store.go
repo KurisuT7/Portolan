@@ -99,6 +99,16 @@ type AgentNetworkUpdate struct {
 	EgressIPv6     bool
 }
 
+type AgentAuthState struct {
+	IPv4Address string
+	IPv6Address string
+	EgressIPv4  bool
+	EgressIPv6  bool
+	Region      string
+	AgentStatus string
+	LastSeenAt  time.Time
+}
+
 func Open(path string, secretVault *vault.Vault) (*Store, error) {
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
 	if err != nil {
