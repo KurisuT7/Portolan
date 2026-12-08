@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState, type FormEvent } from "react";
+import { Fragment, useId, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowUpDown, Check, Plus } from "lucide-react";
 import { ApiError, type ApiForward, type ForwardInput } from "../lib/api";
 import { displayPort, serverEndpoint } from "../lib/endpoints";
@@ -177,8 +177,13 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [errorScope, setErrorScope] = useState<"name" | "networks" | "all" | null>(null);
   const [saved, setSaved] = useState<ApiForward | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  const errorId = useId();
+  const fieldInvalid = Boolean(error) && !uncertain && errorScope === "all";
+  const nameInvalid = Boolean(error) && !uncertain && (errorScope === "name" || errorScope === "all");
+  const networksInvalid = Boolean(error) && !uncertain && errorScope === "networks";
   const groups = groupNodesByServer(data.nodes, data.servers);
   const ingressName = index.servers.get(ingress)?.name ?? "入口";
   const targetName = kind === "node" ? index.nodes.get(targetNode)?.name : kind === "server" ? index.servers.get(targetServer)?.name : host.trim();
@@ -194,8 +199,14 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const finalName = name.trim() || suggestedName;
-    if (!networks.length) return setError("至少选择 TCP 或 UDP。");
-    if (byteLength(finalName) > 96) return setError("名称最多 96 字节（约 32 个汉字）。");
+    if (!networks.length) {
+      setErrorScope("networks");
+      return setError("至少选择 TCP 或 UDP。");
+    }
+    if (byteLength(finalName) > 96) {
+      setErrorScope("name");
+      return setError("名称最多 96 字节（约 32 个汉字）。");
+    }
     const payload: ForwardInput = {
       name: finalName,
       ingress_server_id: ingress,
@@ -209,6 +220,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
     };
     setBusy(true);
     setError("");
+    setErrorScope(null);
     try {
       const result = initial ? await api.updateForward(initial.id, payload) : await api.createForward(payload);
       setSaved(result);
@@ -216,9 +228,11 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 0) {
         setUncertain(true);
+        setErrorScope(null);
         setError("连接中断，无法确认是否已保存。请关闭窗口核对转发列表，避免重复创建或覆盖。");
         await refresh();
       } else {
+        setErrorScope("all");
         setError(errorText(failure));
       }
     } finally {
@@ -266,13 +280,15 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
       <form onSubmit={submit}>
         <fieldset className="dialog-body form" disabled={busy || uncertain}>
           <div className="form-grid">
-            <Field label="入口服务器">
-              <select value={ingress} onChange={(event) => setIngress(event.target.value)} required>
-                {data.servers.map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}
-              </select>
+            <Field label="入口服务器" errorId={errorId} invalid={fieldInvalid}>
+              {(props) => (
+                <select {...props} value={ingress} onChange={(event) => setIngress(event.target.value)} required>
+                  {data.servers.map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}
+                </select>
+              )}
             </Field>
-            <Field label="入口端口" hint={[initial && "修改后原端口停止监听", natPortHint(index.servers.get(ingress), port)].filter(Boolean).join(" · ") || undefined}>
-              <input type="number" min={1} max={65535} value={port} onChange={(event) => setPort(event.target.value)} required={!!initial} placeholder="自动分配" />
+            <Field label="入口端口" hint={[initial && "修改后原端口停止监听", natPortHint(index.servers.get(ingress), port)].filter(Boolean).join(" · ") || undefined} errorId={errorId} invalid={fieldInvalid}>
+              {(props) => <input {...props} type="number" min={1} max={65535} value={port} onChange={(event) => setPort(event.target.value)} required={!!initial} placeholder="自动分配" />}
             </Field>
           </div>
           {moved && <p className="inline-warn">更换入口需要两台服务器分别应用，切换期间可能短暂中断。</p>}
@@ -290,41 +306,45 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
             />
           </div>
           {kind === "node" ? (
-            <Field label="节点">
-              <select value={targetNode} onChange={(event) => setTargetNode(event.target.value)} required>
-                {!index.nodes.has(targetNode) && <option value="">选择节点</option>}
-                {groups.map((group) => (
-                  <optgroup key={group.serverId} label={group.serverName}>
-                    {group.nodes.map((node) => (
-                      <option key={node.id} value={node.id}>{formatNodeOption(node, displayPort(index.servers.get(node.server_id), node.listen_port) ?? node.listen_port)}</option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
+            <Field label="节点" errorId={errorId} invalid={fieldInvalid}>
+              {(props) => (
+                <select {...props} value={targetNode} onChange={(event) => setTargetNode(event.target.value)} required>
+                  {!index.nodes.has(targetNode) && <option value="">选择节点</option>}
+                  {groups.map((group) => (
+                    <optgroup key={group.serverId} label={group.serverName}>
+                      {group.nodes.map((node) => (
+                        <option key={node.id} value={node.id}>{formatNodeOption(node, displayPort(index.servers.get(node.server_id), node.listen_port) ?? node.listen_port)}</option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              )}
             </Field>
           ) : (
             <div className="form-grid">
               {kind === "server" ? (
-                <Field label="服务器" hint="按入口的出站能力自动选择 IPv4 或 IPv6">
-                  <select value={targetServer} onChange={(event) => setTargetServer(event.target.value)} required>
-                    {!index.servers.has(targetServer) && <option value="">选择服务器</option>}
-                    {data.servers.map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}
-                  </select>
+                <Field label="服务器" hint="按入口的出站能力自动选择 IPv4 或 IPv6" errorId={errorId} invalid={fieldInvalid}>
+                  {(props) => (
+                    <select {...props} value={targetServer} onChange={(event) => setTargetServer(event.target.value)} required>
+                      {!index.servers.has(targetServer) && <option value="">选择服务器</option>}
+                      {data.servers.map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}
+                    </select>
+                  )}
                 </Field>
               ) : (
-                <Field label="地址">
-                  <input value={host} onChange={(event) => setHost(event.target.value)} required placeholder="IPv4、IPv6 或域名" spellCheck={false} />
+                <Field label="地址" errorId={errorId} invalid={fieldInvalid}>
+                  {(props) => <input {...props} value={host} onChange={(event) => setHost(event.target.value)} required placeholder="IPv4、IPv6 或域名" spellCheck={false} />}
                 </Field>
               )}
-              <Field label="端口" hint={kind === "server" ? natPortHint(index.servers.get(targetServer), targetPort) : undefined}>
-                <input type="number" min={1} max={65535} value={targetPort} onChange={(event) => setTargetPort(event.target.value)} required />
+              <Field label="端口" hint={kind === "server" ? natPortHint(index.servers.get(targetServer), targetPort) : undefined} errorId={errorId} invalid={fieldInvalid}>
+                {(props) => <input {...props} type="number" min={1} max={65535} value={targetPort} onChange={(event) => setTargetPort(event.target.value)} required />}
               </Field>
             </div>
           )}
           <div className="form-grid">
             <div className="field">
               <span className="field-label">协议</span>
-              <div className="chips" role="group" aria-label="转发协议">
+              <div className="chips" role="group" aria-label="转发协议" aria-describedby={networksInvalid ? errorId : undefined}>
                 {(["tcp", "udp"] as const).map((network) => (
                   <button type="button" key={network} aria-pressed={networks.includes(network)} onClick={() => toggleNetwork(network)}>{network.toUpperCase()}</button>
                 ))}
@@ -336,8 +356,8 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
               <span className="field-hint">{engine === "realm" ? "独立进程；默认构建不支持 TCP 半关闭。" : "与本机节点共用进程；应用时现有连接可能短暂中断。"}</span>
             </div>
           </div>
-          <Field label="名称">
-            <input value={name} onChange={(event) => setName(event.target.value)} placeholder={suggestedName} maxLength={96} />
+          <Field label="名称" errorId={errorId} invalid={nameInvalid}>
+            {(props) => <input {...props} value={name} onChange={(event) => setName(event.target.value)} placeholder={suggestedName} maxLength={96} />}
           </Field>
           {initial && (
             <label className="check">
@@ -345,7 +365,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
               启用
             </label>
           )}
-          <ErrorText>{error}</ErrorText>
+          <ErrorText id={errorId}>{error}</ErrorText>
         </fieldset>
         <div className="dialog-footer">
           <button type="button" className="btn" disabled={busy} onClick={onClose}>{uncertain ? "关闭" : "取消"}</button>

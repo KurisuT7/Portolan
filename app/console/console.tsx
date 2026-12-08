@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent, type InputHTMLAttributes } from "react";
 import { CircleAlert, LogOut, RefreshCw, Search, Shield, ShieldCheck } from "lucide-react";
 import { ApiError, type TotpSetup } from "../lib/api";
 import { buildIndex } from "../lib/fleet";
@@ -91,9 +91,9 @@ function securityError(failure: unknown) {
   return errorText(failure);
 }
 
-function CodeInput() {
+function CodeInput(props: InputHTMLAttributes<HTMLInputElement>) {
   return (
-    <input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7} required autoFocus />
+    <input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7} required autoFocus {...props} />
   );
 }
 
@@ -106,6 +106,8 @@ function Login({ login }: { login: (token: string, code?: string) => Promise<voi
   const [error, setError] = useState("");
   // Kept after the panel asks for a two-step verification code.
   const [token, setToken] = useState("");
+  const errorId = useId();
+  const hasError = Boolean(error);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const entered = token || String(new FormData(event.currentTarget).get("token") || "");
@@ -123,16 +125,15 @@ function Login({ login }: { login: (token: string, code?: string) => Promise<voi
     <form className="gate-form" onSubmit={submit}>
       <h1>{token ? "两步验证" : "登录"}</h1>
       {token ? (
-        <Field label="验证码" hint="验证器应用里显示的 6 位数字">
-          <CodeInput />
+        <Field label="验证码" hint="验证器应用里显示的 6 位数字" errorId={errorId} invalid={hasError}>
+          {(props) => <CodeInput {...props} />}
         </Field>
       ) : (
-        <label className="field">
-          <span className="field-label">管理员令牌</span>
-          <input name="token" type="password" autoComplete="current-password" required autoFocus />
-        </label>
+        <Field label="管理员令牌" errorId={errorId} invalid={hasError}>
+          {(props) => <input {...props} name="token" type="password" autoComplete="current-password" required autoFocus />}
+        </Field>
       )}
-      <ErrorText>{error}</ErrorText>
+      <ErrorText id={errorId}>{error}</ErrorText>
       <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
         {busy && <Spinner size={15} />}
         {token ? "验证" : "登录"}
@@ -166,6 +167,7 @@ function SecurityDialog({ control, onClose }: { control: ConsoleControl; onClose
   const [setup, setSetup] = useState<TotpSetup | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const errorId = useId();
   async function start() {
     setBusy(true);
     setError("");
@@ -216,11 +218,11 @@ function SecurityDialog({ control, onClose }: { control: ConsoleControl; onClose
             </p>
           )}
           {(enabled || setup) && (
-            <Field label="验证码">
-              <CodeInput />
+            <Field label="验证码" errorId={errorId} invalid={Boolean(error)}>
+              {(props) => <CodeInput {...props} />}
             </Field>
           )}
-          <ErrorText>{error}</ErrorText>
+          <ErrorText id={errorId}>{error}</ErrorText>
         </div>
         <div className="dialog-footer">
           <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>

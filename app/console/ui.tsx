@@ -41,17 +41,37 @@ export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>;
 }
 
-export function ErrorText({ children }: { children?: ReactNode }) {
-  return children ? <p className="error-text" role="alert">{children}</p> : null;
+export function ErrorText({ id, children }: { id?: string; children?: ReactNode }) {
+  return children ? <p id={id} className="error-text" role="alert">{children}</p> : null;
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+export type FieldControlProps = {
+  id: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: true;
+};
+
+export function Field({ label, hint, errorId, invalid = false, children }: {
+  label: string;
+  hint?: ReactNode;
+  errorId?: string;
+  invalid?: boolean;
+  children: (props: FieldControlProps) => ReactNode;
+}) {
+  const controlId = useId();
+  const hintId = useId();
+  const describedBy = [hint ? hintId : undefined, invalid && errorId ? errorId : undefined].filter(Boolean).join(" ") || undefined;
+  const controlProps: FieldControlProps = {
+    id: controlId,
+    ...(describedBy ? { "aria-describedby": describedBy } : {}),
+    ...(invalid ? { "aria-invalid": true } : {}),
+  };
   return (
-    <label className="field">
-      <span className="field-label">{label}</span>
-      {children}
-      {hint && <span className="field-hint">{hint}</span>}
-    </label>
+    <div className="field">
+      <label className="field-label" htmlFor={controlId}>{label}</label>
+      {children(controlProps)}
+      {hint && <span id={hintId} className="field-hint">{hint}</span>}
+    </div>
   );
 }
 
@@ -247,10 +267,15 @@ export function CopyButton({ value, label, children, className }: { value: strin
   }
   const Icon = copied ? Check : Copy;
   return (
-    <button type="button" className={className ?? (children ? "btn" : "icon-btn icon-btn-sm")} aria-label={label} title={label} onClick={copy}>
-      <Icon size={children ? 15 : 14} aria-hidden="true" />
-      {children && (copied ? "已复制" : children)}
-    </button>
+    <>
+      <button type="button" className={className ?? (children ? "btn" : "icon-btn icon-btn-sm")} aria-label={label} title={label} onClick={copy}>
+        <Icon size={children ? 15 : 14} aria-hidden="true" />
+        {children && (copied ? "已复制" : children)}
+      </button>
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {copied ? "已复制" : ""}
+      </span>
+    </>
   );
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState, type FormEvent } from "react";
+import { Fragment, useId, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowUpCircle, ArrowUpDown, Check, Cpu, KeyRound, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { agentUpdateState, agentUpdateSummary } from "../lib/agent";
 import type { ApiServer, CreateServerResponse } from "../lib/api";
@@ -471,7 +471,15 @@ function InstallDialog({ server, onClose }: { server: ApiServer; onClose: () => 
   );
 }
 
-function NatPortsField({ rows, onChange, ipv6 }: { rows: MappingRow[]; onChange: (rows: MappingRow[]) => void; ipv6: boolean }) {
+function NatPortsField({ rows, onChange, ipv6, errorId, invalid = false }: {
+  rows: MappingRow[];
+  onChange: (rows: MappingRow[]) => void;
+  ipv6: boolean;
+  errorId?: string;
+  invalid?: boolean;
+}) {
+  const hintId = useId();
+  const describedBy = [hintId, invalid && errorId ? errorId : undefined].filter(Boolean).join(" ");
   const update = (index: number, row: Partial<MappingRow>) => onChange(rows.map((item, position) => (position === index ? { ...item, ...row } : item)));
   return (
     <div className="field">
@@ -484,10 +492,10 @@ function NatPortsField({ rows, onChange, ipv6 }: { rows: MappingRow[]; onChange:
           <span />
           {rows.map((row, index) => (
             <Fragment key={index}>
-              <input aria-label={`第 ${index + 1} 段公网端口`} value={row.public} onChange={(event) => update(index, { public: event.target.value })}
+              <input aria-label={`第 ${index + 1} 段公网端口`} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={row.public} onChange={(event) => update(index, { public: event.target.value })}
                 placeholder="30001-30020" inputMode="numeric" spellCheck={false} />
               <ArrowRight size={14} aria-hidden="true" />
-              <input aria-label={`第 ${index + 1} 段本机端口`} value={row.host} onChange={(event) => update(index, { host: event.target.value })}
+              <input aria-label={`第 ${index + 1} 段本机端口`} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={row.host} onChange={(event) => update(index, { host: event.target.value })}
                 placeholder="与公网相同" inputMode="numeric" spellCheck={false} />
               <button type="button" className="icon-btn icon-btn-sm icon-btn-danger" aria-label={`删除第 ${index + 1} 段`} title="删除"
                 onClick={() => onChange(rows.filter((_, position) => position !== index))}>
@@ -500,7 +508,7 @@ function NatPortsField({ rows, onChange, ipv6 }: { rows: MappingRow[]; onChange:
       <button type="button" className="btn btn-sm nat-add" onClick={() => onChange([...rows, { public: "", host: "" }])}>
         <Plus size={14} />添加端口段
       </button>
-      <span className="field-hint">共享公网 IPv4 的机器按服务商给的端口映射填写，节点和转发只使用映射内的端口。不填表示所有端口都能直接访问。</span>
+      <span id={hintId} className="field-hint">共享公网 IPv4 的机器按服务商给的端口映射填写，节点和转发只使用映射内的端口。不填表示所有端口都能直接访问。</span>
       {ipv6 && rows.some((row) => row.public.trim()) && <p className="inline-warn">连接地址是 IPv6，导出的链接直接用本机端口，不经过端口映射。</p>}
     </div>
   );
@@ -510,17 +518,25 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
   const { refresh } = useFleet();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [errorScope, setErrorScope] = useState<"nat" | "all" | null>(null);
   const [enrollment, setEnrollment] = useState<CreateServerResponse | null>(null);
   const [address, setAddress] = useState(server?.address ?? "");
   const [natRows, setNatRows] = useState<MappingRow[]>(() => mappingRows(server?.nat_ports));
+  const errorId = useId();
+  const fieldInvalid = Boolean(error) && errorScope === "all";
+  const natInvalid = Boolean(error) && (errorScope === "nat" || errorScope === "all");
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const text = (key: string) => String(form.get(key) || "").trim();
     const nat = parseMappingRows(natRows);
-    if ("error" in nat) return setError(nat.error);
+    if ("error" in nat) {
+      setErrorScope("nat");
+      return setError(nat.error);
+    }
     setBusy(true);
     setError("");
+    setErrorScope(null);
     try {
       if (server) {
         await api.updateServer(server.id, {
@@ -535,6 +551,7 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
       setEnrollment(await api.createServer({ name: text("name") }));
       await refresh();
     } catch (failure) {
+      setErrorScope("all");
       setError(errorText(failure));
     } finally {
       setBusy(false);
@@ -558,29 +575,31 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
     <Dialog title={server ? "编辑服务器" : "添加服务器"} onClose={onClose} busy={busy}>
       <form onSubmit={submit}>
         <fieldset className="dialog-body form" disabled={busy}>
-          <Field label="名称">
-            <input name="name" defaultValue={server?.name} required maxLength={96} autoFocus placeholder="例如 东京 IIJ" />
+          <Field label="名称" errorId={errorId} invalid={fieldInvalid}>
+            {(props) => <input {...props} name="name" defaultValue={server?.name} required maxLength={96} autoFocus placeholder="例如 东京 IIJ" />}
           </Field>
           {server && (
             <>
-              <Field label="连接地址" hint="导出节点和转发入口时使用。留空则使用 Agent 上报的公网地址。">
-                <input name="address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="IPv4、IPv6 或域名" spellCheck={false} />
+              <Field label="连接地址" hint="导出节点和转发入口时使用。留空则使用 Agent 上报的公网地址。" errorId={errorId} invalid={fieldInvalid}>
+                {(props) => <input {...props} name="address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="IPv4、IPv6 或域名" spellCheck={false} />}
               </Field>
-              <NatPortsField rows={natRows} onChange={setNatRows} ipv6={serverHost({ ...server, address }).includes(":")} />
-              <Field label="地区" hint="国家代码在前，例如 JP 东京">
-                <input name="region" defaultValue={server.region} />
+              <NatPortsField rows={natRows} onChange={setNatRows} ipv6={serverHost({ ...server, address }).includes(":")} errorId={errorId} invalid={natInvalid} />
+              <Field label="地区" hint="国家代码在前，例如 JP 东京" errorId={errorId} invalid={fieldInvalid}>
+                {(props) => <input {...props} name="region" defaultValue={server.region} />}
               </Field>
-              <Field label="流量重置日" hint="与服务商重置流量的日期一致，当天 0 点开始新的统计周期。没有这一天的月份在月末重置。">
-                <select name="traffic_reset_day" defaultValue={server.traffic_reset_day}>
-                  {Array.from({ length: 31 }, (_, index) => index + 1).map((day) => (
-                    <option key={day} value={day}>{day === 1 ? "每月 1 日（自然月）" : `每月 ${day} 日`}</option>
-                  ))}
-                </select>
+              <Field label="流量重置日" hint="与服务商重置流量的日期一致，当天 0 点开始新的统计周期。没有这一天的月份在月末重置。" errorId={errorId} invalid={fieldInvalid}>
+                {(props) => (
+                  <select {...props} name="traffic_reset_day" defaultValue={server.traffic_reset_day}>
+                    {Array.from({ length: 31 }, (_, index) => index + 1).map((day) => (
+                      <option key={day} value={day}>{day === 1 ? "每月 1 日（自然月）" : `每月 ${day} 日`}</option>
+                    ))}
+                  </select>
+                )}
               </Field>
             </>
           )}
           {!server && <p className="hint">创建后生成一次性安装命令，地址和地区由 Agent 自动识别。</p>}
-          <ErrorText>{error}</ErrorText>
+          <ErrorText id={errorId}>{error}</ErrorText>
         </fieldset>
         <div className="dialog-footer">
           <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>

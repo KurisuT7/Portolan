@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Link2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { ApiError, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type ClientExport, type SavedNode } from "../lib/api";
 import { displayPort, publicPort, serverHost } from "../lib/endpoints";
@@ -283,12 +283,14 @@ type CreatedResult = { items: CreatedItem[]; updatedAt: string };
 const protocolOptions = protocols.map((value) => ({ value, label: protocolLabels[value] }));
 
 // Renders the shared per-node configuration fields for both single-node editing and multi-node creation cards.
-function NodeDraftFields({ draft, drafts, index, server, editing, onChange }: {
+function NodeDraftFields({ draft, drafts, index, server, editing, errorId, invalid = false, onChange }: {
   draft: NodeDraft;
   drafts: NodeDraft[];
   index: number;
   server?: ApiServer;
   editing: boolean;
+  errorId?: string;
+  invalid?: boolean;
   onChange: (patch: Partial<NodeDraft>) => void;
 }) {
   const placeholderName = editing ? (server?.name || "节点名称") : defaultNodeName({ ...draft, name: "" }, drafts, index, server?.name);
@@ -300,47 +302,56 @@ function NodeDraftFields({ draft, drafts, index, server, editing, onChange }: {
   return (
     <>
       <div className="node-draft-grid">
-        <Field label="名称">
-          <input value={draft.name} onChange={(event) => onChange({ name: event.target.value })} placeholder={placeholderName} />
+        <Field label="名称" errorId={errorId} invalid={invalid}>
+          {(props) => <input {...props} value={draft.name} onChange={(event) => onChange({ name: event.target.value })} placeholder={placeholderName} />}
         </Field>
-        <Field label="端口" hint={portHint}>
-          <input
-            type="number"
-            min={1}
-            max={65535}
-            value={draft.port}
-            onChange={(event) => onChange({ port: event.target.value })}
-            required={editing}
-            placeholder="自动分配"
-          />
+        <Field label="端口" hint={portHint} errorId={errorId} invalid={invalid}>
+          {(props) => (
+            <input
+              {...props}
+              type="number"
+              min={1}
+              max={65535}
+              value={draft.port}
+              onChange={(event) => onChange({ port: event.target.value })}
+              required={editing}
+              placeholder="自动分配"
+            />
+          )}
         </Field>
         {draft.protocol === "vless-reality" && (
-          <Field label="Reality 握手域名">
-            <input value={draft.handshake} onChange={(event) => onChange({ handshake: event.target.value })} required spellCheck={false} />
+          <Field label="Reality 握手域名" errorId={errorId} invalid={invalid}>
+            {(props) => <input {...props} value={draft.handshake} onChange={(event) => onChange({ handshake: event.target.value })} required spellCheck={false} />}
           </Field>
         )}
         {draft.protocol === "shadowsocks" && (
-          <Field label="Shadowsocks 加密">
-            <select
-              value={draft.method}
-              onChange={(event) => onChange({ method: event.target.value, allowUnsafe: false })}
-            >
-              {shadowsocksMethods.map((item) => <option key={item} value={item}>{item === "none" ? "none（不加密）" : item}</option>)}
-            </select>
+          <Field label="Shadowsocks 加密" errorId={errorId} invalid={invalid}>
+            {(props) => (
+              <select
+                {...props}
+                value={draft.method}
+                onChange={(event) => onChange({ method: event.target.value, allowUnsafe: false })}
+              >
+                {shadowsocksMethods.map((item) => <option key={item} value={item}>{item === "none" ? "none（不加密）" : item}</option>)}
+              </select>
+            )}
           </Field>
         )}
         {draft.protocol === "snell" && (
-          <Field label="Snell 版本">
-            <select
-              value={draft.snellVersion}
-              onChange={(event) => {
-                const version = Number(event.target.value) as 5 | 6;
-                onChange({ snellVersion: version, snellMode: version === 5 ? "" : "default", allowUnsafe: false });
-              }}
-            >
-              <option value={6}>v6</option>
-              <option value={5}>v5</option>
-            </select>
+          <Field label="Snell 版本" errorId={errorId} invalid={invalid}>
+            {(props) => (
+              <select
+                {...props}
+                value={draft.snellVersion}
+                onChange={(event) => {
+                  const version = Number(event.target.value) as 5 | 6;
+                  onChange({ snellVersion: version, snellMode: version === 5 ? "" : "default", allowUnsafe: false });
+                }}
+              >
+                <option value={6}>v6</option>
+                <option value={5}>v5</option>
+              </select>
+            )}
           </Field>
         )}
       </div>
@@ -353,11 +364,11 @@ function NodeDraftFields({ draft, drafts, index, server, editing, onChange }: {
       )}
       {draft.protocol !== "vless-reality" && draft.shadowTLS && (
         <div className="form-grid">
-          <Field label="ShadowTLS 握手域名" hint="需支持 TLS 1.3">
-            <input value={draft.shadowTLSServer} onChange={(event) => onChange({ shadowTLSServer: event.target.value })} required spellCheck={false} />
+          <Field label="ShadowTLS 握手域名" hint="需支持 TLS 1.3" errorId={errorId} invalid={invalid}>
+            {(props) => <input {...props} value={draft.shadowTLSServer} onChange={(event) => onChange({ shadowTLSServer: event.target.value })} required spellCheck={false} />}
           </Field>
-          <Field label="ShadowTLS 握手端口">
-            <input type="number" min={1} max={65535} value={draft.shadowTLSPort} onChange={(event) => onChange({ shadowTLSPort: event.target.value })} required />
+          <Field label="ShadowTLS 握手端口" errorId={errorId} invalid={invalid}>
+            {(props) => <input {...props} type="number" min={1} max={65535} value={draft.shadowTLSPort} onChange={(event) => onChange({ shadowTLSPort: event.target.value })} required />}
           </Field>
         </div>
       )}
@@ -367,48 +378,55 @@ function NodeDraftFields({ draft, drafts, index, server, editing, onChange }: {
           <summary>高级参数</summary>
           {draft.protocol === "vless-reality" ? (
             <div className="node-draft-grid">
-              <Field label="握手端口">
-                <input type="number" min={1} max={65535} value={draft.handshakePort} onChange={(event) => onChange({ handshakePort: event.target.value })} required />
+              <Field label="握手端口" errorId={errorId} invalid={invalid}>
+                {(props) => <input {...props} type="number" min={1} max={65535} value={draft.handshakePort} onChange={(event) => onChange({ handshakePort: event.target.value })} required />}
               </Field>
-              <Field label="传输">
-                <select value={draft.transport} onChange={(event) => onChange({ transport: event.target.value })}>
-                  <option value="tcp">TCP</option>
-                  <option value="grpc">gRPC</option>
-                </select>
+              <Field label="传输" errorId={errorId} invalid={invalid}>
+                {(props) => (
+                  <select {...props} value={draft.transport} onChange={(event) => onChange({ transport: event.target.value })}>
+                    <option value="tcp">TCP</option>
+                    <option value="grpc">gRPC</option>
+                  </select>
+                )}
               </Field>
               {draft.transport === "tcp" ? (
-                <Field label="Flow">
-                  <select value={draft.flow} onChange={(event) => onChange({ flow: event.target.value })}>
-                    <option value="xtls-rprx-vision">xtls-rprx-vision</option>
-                    <option value="">无</option>
-                  </select>
+                <Field label="Flow" errorId={errorId} invalid={invalid}>
+                  {(props) => (
+                    <select {...props} value={draft.flow} onChange={(event) => onChange({ flow: event.target.value })}>
+                      <option value="xtls-rprx-vision">xtls-rprx-vision</option>
+                      <option value="">无</option>
+                    </select>
+                  )}
                 </Field>
               ) : (
-                <Field label="Service Name">
-                  <input value={draft.serviceName} onChange={(event) => onChange({ serviceName: event.target.value })} placeholder="可留空" spellCheck={false} />
+                <Field label="Service Name" errorId={errorId} invalid={invalid}>
+                  {(props) => <input {...props} value={draft.serviceName} onChange={(event) => onChange({ serviceName: event.target.value })} placeholder="可留空" spellCheck={false} />}
                 </Field>
               )}
             </div>
           ) : (
             <div className="form-grid">
-              <Field label={draft.snellVersion === 5 ? "Snell 混淆" : "Snell 模式"}>
-                <select
-                  value={draft.snellMode}
-                  onChange={(event) => onChange({ snellMode: event.target.value, allowUnsafe: false })}
-                >
-                  {draft.snellVersion === 5 ? (
-                    <>
-                      <option value="">无</option>
-                      <option value="http">HTTP</option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="default">default</option>
-                      <option value="unshaped">unshaped</option>
-                      <option value="unsafe-raw">unsafe-raw（不加密）</option>
-                    </>
-                  )}
-                </select>
+              <Field label={draft.snellVersion === 5 ? "Snell 混淆" : "Snell 模式"} errorId={errorId} invalid={invalid}>
+                {(props) => (
+                  <select
+                    {...props}
+                    value={draft.snellMode}
+                    onChange={(event) => onChange({ snellMode: event.target.value, allowUnsafe: false })}
+                  >
+                    {draft.snellVersion === 5 ? (
+                      <>
+                        <option value="">无</option>
+                        <option value="http">HTTP</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="default">default</option>
+                        <option value="unshaped">unshaped</option>
+                        <option value="unsafe-raw">unsafe-raw（不加密）</option>
+                      </>
+                    )}
+                  </select>
+                )}
               </Field>
             </div>
           )}
@@ -439,6 +457,8 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
   const [createdResult, setCreatedResult] = useState<CreatedResult | null>(null);
   const [saved, setSaved] = useState<(SavedNode & { name: string; port: number }) | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  const errorId = useId();
+  const hasFieldError = Boolean(error) && !uncertain;
   const nextDraftKey = useRef(2);
   const scrollToKey = useRef<string | null>(null);
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
@@ -612,19 +632,22 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
     <Dialog title={initial ? "编辑节点" : "添加节点"} onClose={onClose} busy={busy} wide>
       <form onSubmit={submit}>
         <fieldset className="dialog-body form" disabled={busy || uncertain}>
-          <Field label="服务器" hint={serverNatHint}>
-            <select
-              value={serverId}
-              disabled={!!initial}
-              onChange={(event) => {
-                setServerId(event.target.value);
-                setError("");
-                setErrorIndex(null);
-              }}
-              required
-            >
-              {data.servers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
+          <Field label="服务器" hint={serverNatHint} errorId={errorId} invalid={hasFieldError && errorIndex === null}>
+            {(props) => (
+              <select
+                {...props}
+                value={serverId}
+                disabled={!!initial}
+                onChange={(event) => {
+                  setServerId(event.target.value);
+                  setError("");
+                  setErrorIndex(null);
+                }}
+                required
+              >
+                {data.servers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            )}
           </Field>
 
           {initial ? (
@@ -635,6 +658,8 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
                 index={0}
                 server={server}
                 editing
+                errorId={errorId}
+                invalid={hasFieldError}
                 onChange={(patch) => updateDraft(0, patch)}
               />
               <label className="check">
@@ -679,6 +704,8 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
                     index={position}
                     server={server}
                     editing={false}
+                    errorId={errorId}
+                    invalid={hasFieldError && (errorIndex === position || errorIndex === null)}
                     onChange={(patch) => updateDraft(position, patch)}
                   />
                 </div>
@@ -692,7 +719,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
             </div>
           )}
 
-          <ErrorText>{error}</ErrorText>
+          <ErrorText id={errorId}>{error}</ErrorText>
         </fieldset>
         <div className="dialog-footer">
           <button type="button" className="btn" disabled={busy} onClick={onClose}>{uncertain ? "关闭" : "取消"}</button>
