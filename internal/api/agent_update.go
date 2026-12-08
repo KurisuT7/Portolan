@@ -5,15 +5,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/KurisuT7/Portolan/internal/agentproto"
 	"github.com/KurisuT7/Portolan/internal/buildinfo"
 	"github.com/KurisuT7/Portolan/internal/cores"
 	"github.com/KurisuT7/Portolan/internal/model"
+	"github.com/KurisuT7/Portolan/internal/semver"
 )
 
 // agentSelfUpdateSince is the first Agent release that installs updates sent
@@ -24,29 +23,18 @@ const agentSelfUpdateSince = "v0.2.0"
 // inbounds.
 const shadowTLSAgentSince = "v0.4.1"
 
-var releasePattern = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)`)
-
 // olderRelease reports whether release a precedes release b. Versions that are
 // not releases, such as "dev", compare as neither older nor newer.
 func olderRelease(a, b string) bool {
-	left, right := releasePattern.FindStringSubmatch(a), releasePattern.FindStringSubmatch(b)
-	if left == nil || right == nil {
-		return false
-	}
-	for index := 1; index <= 3; index++ {
-		x, _ := strconv.Atoi(left[index])
-		y, _ := strconv.Atoi(right[index])
-		if x != y {
-			return x < y
-		}
-	}
-	return false
+	left, okLeft := semver.ParseVPrefix(a)
+	right, okRight := semver.ParseVPrefix(b)
+	return okLeft && okRight && left.Compare(right) < 0
 }
 
 // agentUpdatePayload describes the Agent binaries this panel serves.
 func (s *Server) agentUpdatePayload() (agentproto.AgentUpdatePayload, error) {
 	version := buildinfo.AgentVersion
-	if s.downloadsDir == "" || !releasePattern.MatchString(version) {
+	if _, ok := semver.ParseVPrefix(version); s.downloadsDir == "" || !ok {
 		return agentproto.AgentUpdatePayload{}, errors.New("这个面板没有可分发的 Agent 发布版本")
 	}
 	digests := map[string]string{}
@@ -69,7 +57,7 @@ func agentUpdateBlocker(server model.Server, target string) string {
 	if olderRelease(server.Runtime.AgentVersion, agentSelfUpdateSince) {
 		return "这台服务器的 Agent 版本较旧，需要先重装一次 Agent"
 	}
-	if !releasePattern.MatchString(server.Runtime.AgentVersion) {
+	if _, ok := semver.ParseVPrefix(server.Runtime.AgentVersion); !ok {
 		return "这台服务器运行的是开发版 Agent，不能在线更新"
 	}
 	if !olderRelease(server.Runtime.AgentVersion, target) {

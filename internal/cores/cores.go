@@ -19,22 +19,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/KurisuT7/Portolan/internal/model"
+	"github.com/KurisuT7/Portolan/internal/semver"
 )
 
 // Arches are the GOARCH values of the published Linux archives.
 var Arches = []string{"amd64", "arm64"}
 
-var (
-	versionPattern = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[0-9A-Za-z.]+)?$`)
-	stablePattern  = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
-	digestPattern  = regexp.MustCompile(`^sha256:([0-9a-f]{64})$`)
-)
+var digestPattern = regexp.MustCompile(`^sha256:([0-9a-f]{64})$`)
 
 const (
 	releaseCacheTTL = 10 * time.Minute
@@ -120,7 +116,7 @@ func (c *Client) Releases(ctx context.Context, core model.Core) ([]Release, erro
 	releases := []Release{}
 	for _, tag := range tags {
 		version := strings.TrimPrefix(tag.Name, "v")
-		if stablePattern.MatchString(version) && supported(core, version) {
+		if _, ok := semver.ParseStable(version); ok && supported(core, version) {
 			releases = append(releases, Release{Version: version})
 		}
 	}
@@ -189,7 +185,7 @@ func (c *Client) Prune(core model.Core, keep string) error {
 	}
 	var failures []error
 	for _, entry := range entries {
-		if entry.IsDir() && entry.Name() != keep && versionPattern.MatchString(entry.Name()) {
+		if _, ok := semver.ParseUnprefixed(entry.Name()); entry.IsDir() && entry.Name() != keep && ok {
 			failures = append(failures, os.RemoveAll(filepath.Join(c.Root, string(core), entry.Name())))
 		}
 	}
@@ -308,20 +304,22 @@ func readBinary(archive, binary string, consume func(io.Reader) error) error {
 }
 
 func supported(core model.Core, version string) bool {
-	return versionPattern.MatchString(version) && compareVersions(version, specs[core].minimum) >= 0
+	parsed, ok := semver.ParseUnprefixed(version)
+	if !ok {
+		return false
+	}
+	minimum, ok := semver.ParseUnprefixed(specs[core].minimum)
+	return ok && parsed.Compare(minimum) >= 0
 }
 
 // compareVersions orders versions by their numeric major.minor.patch.
 func compareVersions(a, b string) int {
-	left, right := versionPattern.FindStringSubmatch(a), versionPattern.FindStringSubmatch(b)
-	for index := 1; index <= 3; index++ {
-		x, _ := strconv.Atoi(left[index])
-		y, _ := strconv.Atoi(right[index])
-		if x != y {
-			return x - y
-		}
+	left, okLeft := semver.ParseUnprefixed(a)
+	right, okRight := semver.ParseUnprefixed(b)
+	if !okLeft || !okRight {
+		return 0
 	}
-	return 0
+	return left.Compare(right)
 }
 
 // ValidVersion reports whether a version is a supported release of core.

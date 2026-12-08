@@ -17,10 +17,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"sync"
 	"time"
+
+	"github.com/KurisuT7/Portolan/internal/semver"
 )
 
 // Repository publishes the releases the updater installs.
@@ -41,23 +41,12 @@ const (
 	pendingDeadline = 2 * time.Minute
 )
 
-var releasePattern = regexp.MustCompile(`^v(\d{1,4})\.(\d{1,4})\.(\d{1,4})$`)
-
 // Newer reports whether release a follows release b. Versions that are not
 // releases, such as "dev", are never newer and nothing is newer than them.
 func Newer(a, b string) bool {
-	left, right := releasePattern.FindStringSubmatch(a), releasePattern.FindStringSubmatch(b)
-	if left == nil || right == nil {
-		return false
-	}
-	for index := 1; index <= 3; index++ {
-		x, _ := strconv.Atoi(left[index])
-		y, _ := strconv.Atoi(right[index])
-		if x != y {
-			return x > y
-		}
-	}
-	return false
+	left, okLeft := semver.ParseStrictV(a)
+	right, okRight := semver.ParseStrictV(b)
+	return okLeft && okRight && left.Compare(right) > 0
 }
 
 // Releases reads the latest stable release from GitHub and caches the answer.
@@ -125,7 +114,7 @@ func (r *Releases) fetch(ctx context.Context) (string, error) {
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&release); err != nil {
 		return "", errors.New("GitHub 返回的版本信息无法读取")
 	}
-	if !releasePattern.MatchString(release.Tag) {
+	if _, ok := semver.ParseStrictV(release.Tag); !ok {
 		return "", fmt.Errorf("GitHub 上的最新版本 %q 不是发布版本号", release.Tag)
 	}
 	return release.Tag, nil
@@ -177,7 +166,8 @@ func (u Updater) Read(now time.Time) (state State, unanswered bool, err error) {
 		if info, statErr := os.Stat(u.Request); statErr == nil {
 			state.RequestedAt = info.ModTime()
 		}
-		if version := string(trimLine(data)); releasePattern.MatchString(version) {
+		version := string(trimLine(data))
+		if _, ok := semver.ParseStrictV(version); ok {
 			if now.Sub(state.RequestedAt) < pendingDeadline {
 				state.Pending = version
 			} else {
@@ -208,7 +198,7 @@ func (u Updater) Read(now time.Time) (state State, unanswered bool, err error) {
 // Start writes a request for version, replacing the file atomically so the
 // updater never reads a partial version.
 func (u Updater) Start(version string) error {
-	if !releasePattern.MatchString(version) {
+	if _, ok := semver.ParseStrictV(version); !ok {
 		return fmt.Errorf("invalid release %q", version)
 	}
 	temporary, err := os.CreateTemp(filepath.Dir(u.Request), ".update-request-*")
