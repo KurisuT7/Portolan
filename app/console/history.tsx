@@ -7,7 +7,7 @@ import { api } from "./data";
 const HistoryContext = createContext<Map<string, ApiForwardProbeHistory>>(new Map());
 
 // 24-hour histories feed the route sparklines; they change slowly, so they refresh every five minutes.
-export function HistoryProvider({ forwards, children }: { forwards: ApiForward[]; children: ReactNode }) {
+export function HistoryProvider({ forwards, sessionEpoch, children }: { forwards: ApiForward[]; sessionEpoch: number; children: ReactNode }) {
   const [histories, setHistories] = useState<Map<string, ApiForwardProbeHistory>>(new Map());
   // Sorted so that rearranging the cards does not reload every history.
   const ids = forwards.filter((forward) => forward.enabled && forward.networks.includes("tcp")).map((forward) => forward.id).sort().join(",");
@@ -33,7 +33,7 @@ export function HistoryProvider({ forwards, children }: { forwards: ApiForward[]
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [ids]);
+  }, [ids, sessionEpoch]);
   return <HistoryContext.Provider value={histories}>{children}</HistoryContext.Provider>;
 }
 

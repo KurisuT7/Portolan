@@ -107,10 +107,108 @@ test("forward edits use PUT, preserve CSRF, and export overrides are encoded", a
 
 test("authentication failures preserve HTTP status for the login gate", async (t) => {
   t.mock.method(globalThis, "fetch", async () =>
-    Response.json({ error: "session expired" }, { status: 401 }),
+    Response.json({ error: "session expired", code: "session_expired" }, { status: 401 }),
   );
   await assert.rejects(
     new PortolanApi().nodes(),
-    (error) => error instanceof ApiError && error.status === 401,
+    (error) => error instanceof ApiError && error.status === 401 && error.authExpired === true,
   );
+});
+
+test("auth-expiry listener triggers on 401 except POST/DELETE /api/v1/session", async (t) => {
+  const api = new PortolanApi();
+  let expiredCalls = 0;
+  const unsubscribe = api.onAuthExpired(() => {
+    expiredCalls += 1;
+  });
+
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "invalid administrator token" }, { status: 401 }),
+  );
+  await assert.rejects(
+    api.login("wrong-token"),
+    (error) => error instanceof ApiError && error.status === 401 && error.authExpired === false,
+  );
+  await assert.rejects(
+    api.logout(),
+    (error) => error instanceof ApiError && error.status === 401 && error.authExpired === false,
+  );
+  assert.equal(expiredCalls, 0);
+
+  await assert.rejects(
+    api.coreReleases("sing-box"),
+    (error) => error instanceof ApiError && error.status === 401 && error.authExpired === true,
+  );
+  assert.equal(expiredCalls, 1);
+
+  unsubscribe();
+  await assert.rejects(api.nodes(), (error) => error instanceof ApiError && error.status === 401);
+  assert.equal(expiredCalls, 1);
+});
+
+test("403 csrf_invalid refreshes GET /api/v1/session once and retries the mutation", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const csrf = new Headers(init?.headers).get("X-CSRF-Token");
+    calls.push({ url, method, csrf });
+    if (url === "/api/v1/session" && method === "POST") {
+      return Response.json({ csrf_token: "stale-csrf" });
+    }
+    if (url === "/api/v1/session" && method === "GET") {
+      return Response.json({ csrf_token: "fresh-csrf" });
+    }
+    if (url === "/api/v1/servers" && method === "POST" && csrf === "stale-csrf") {
+      return Response.json({ error: "valid CSRF token required", code: "csrf_invalid" }, { status: 403 });
+    }
+    if (url === "/api/v1/servers" && method === "POST" && csrf === "fresh-csrf") {
+      return Response.json({ server: { id: "srv-1", name: "edge" } });
+    }
+    throw new Error(`unexpected fetch ${method} ${url}`);
+  });
+
+  const api = new PortolanApi();
+  let expiredCalls = 0;
+  api.onAuthExpired(() => { expiredCalls += 1; });
+
+  await api.login("test-admin-token");
+  const created = await api.createServer({ name: "edge" });
+  assert.equal(created.server.id, "srv-1");
+  assert.equal(expiredCalls, 0);
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.url} (${c.csrf ?? "none"})`),
+    [
+      "POST /api/v1/session (none)",
+      "POST /api/v1/servers (stale-csrf)",
+      "GET /api/v1/session (none)",
+      "POST /api/v1/servers (fresh-csrf)",
+    ],
+  );
+});
+
+test("403 csrf_invalid triggers auth-expiry listener if GET /api/v1/session returns 401", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url === "/api/v1/session" && method === "POST") {
+      return Response.json({ csrf_token: "stale-csrf" });
+    }
+    if (url === "/api/v1/servers" && method === "POST") {
+      return Response.json({ error: "valid CSRF token required", code: "csrf_invalid" }, { status: 403 });
+    }
+    if (url === "/api/v1/session" && method === "GET") {
+      return Response.json({ error: "administrator session expired", code: "session_expired" }, { status: 401 });
+    }
+    throw new Error(`unexpected fetch ${method} ${url}`);
+  });
+
+  const api = new PortolanApi();
+  let expiredCalls = 0;
+  api.onAuthExpired(() => { expiredCalls += 1; });
+
+  await api.login("test-admin-token");
+  await assert.rejects(
+    api.createServer({ name: "edge" }),
+    (error) => error instanceof ApiError && error.status === 401 && error.authExpired === true,
+  );
+  assert.equal(expiredCalls, 1);
 });

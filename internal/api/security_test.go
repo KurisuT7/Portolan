@@ -277,3 +277,101 @@ func TestCloudflareProxyMisconfigurationWarnsOnce(t *testing.T) {
 		t.Fatalf("expected exactly one Cloudflare warning, got %d in:\n%s", count, output)
 	}
 }
+
+func TestAdminAuthErrorCodes(t *testing.T) {
+	t.Parallel()
+	server := newTestServer(t)
+	handler := server.Handler()
+
+	readCode := func(recorder *httptest.ResponseRecorder) string {
+		var body map[string]any
+		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+		code, _ := body["code"].(string)
+		return code
+	}
+
+	// Missing cookie -> 401 session_required.
+	missing := httptest.NewRecorder()
+	handler.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/api/v1/servers", nil))
+	if missing.Code != http.StatusUnauthorized || readCode(missing) != "session_required" {
+		t.Fatalf("missing session returned %d %s", missing.Code, missing.Body.String())
+	}
+
+	// Unknown or expired cookie -> 401 session_expired.
+	expired := httptest.NewRecorder()
+	expiredReq := httptest.NewRequest(http.MethodGet, "/api/v1/servers", nil)
+	expiredReq.AddCookie(&http.Cookie{Name: server.sessionCookieName(), Value: "expired-session-token"})
+	handler.ServeHTTP(expired, expiredReq)
+	if expired.Code != http.StatusUnauthorized || readCode(expired) != "session_expired" {
+		t.Fatalf("expired session returned %d %s", expired.Code, expired.Body.String())
+	}
+
+	// Active session with wrong CSRF -> 403 csrf_invalid.
+	session := loginAs(t, handler, "203.0.113.30:40000", testAdminToken, "")
+	if session.code != http.StatusOK {
+		t.Fatalf("login returned %d", session.code)
+	}
+	badCSRF := httptest.NewRecorder()
+	handler.ServeHTTP(badCSRF, authenticatedRequest(http.MethodPost, "/api/v1/servers", []byte(`{"name":"edge"}`), session.cookie, "wrong-csrf"))
+	if badCSRF.Code != http.StatusForbidden || readCode(badCSRF) != "csrf_invalid" {
+		t.Fatalf("invalid CSRF returned %d %s", badCSRF.Code, badCSRF.Body.String())
+	}
+}
+
+func TestLogoutIsIdempotentAndRequiresCSRFWhenActive(t *testing.T) {
+	t.Parallel()
+	server := newTestServer(t)
+	handler := server.Handler()
+
+	// Missing session cookie -> 204 and clears cookie.
+	noCookie := httptest.NewRecorder()
+	handler.ServeHTTP(noCookie, httptest.NewRequest(http.MethodDelete, "/api/v1/session", nil))
+	if noCookie.Code != http.StatusNoContent {
+		t.Fatalf("logout without cookie returned %d: %s", noCookie.Code, noCookie.Body.String())
+	}
+	if cookies := noCookie.Result().Cookies(); len(cookies) != 1 || cookies[0].MaxAge != -1 {
+		t.Fatalf("logout without cookie did not clear session cookie: %+v", cookies)
+	}
+
+	// Expired session cookie -> 204 and clears cookie.
+	expiredReq := httptest.NewRequest(http.MethodDelete, "/api/v1/session", nil)
+	expiredReq.AddCookie(&http.Cookie{Name: server.sessionCookieName(), Value: "stale-session"})
+	expiredRec := httptest.NewRecorder()
+	handler.ServeHTTP(expiredRec, expiredReq)
+	if expiredRec.Code != http.StatusNoContent {
+		t.Fatalf("logout with expired cookie returned %d: %s", expiredRec.Code, expiredRec.Body.String())
+	}
+	if cookies := expiredRec.Result().Cookies(); len(cookies) != 1 || cookies[0].MaxAge != -1 {
+		t.Fatalf("logout with expired cookie did not clear session cookie: %+v", cookies)
+	}
+
+	// Active session without CSRF -> 403 csrf_invalid and session stays active.
+	active := loginAs(t, handler, "203.0.113.31:40000", testAdminToken, "")
+	if active.code != http.StatusOK {
+		t.Fatalf("login returned %d", active.code)
+	}
+	noCSRF := httptest.NewRecorder()
+	handler.ServeHTTP(noCSRF, authenticatedRequest(http.MethodDelete, "/api/v1/session", nil, active.cookie, ""))
+	var body map[string]any
+	_ = json.Unmarshal(noCSRF.Body.Bytes(), &body)
+	if noCSRF.Code != http.StatusForbidden || body["code"] != "csrf_invalid" {
+		t.Fatalf("active logout without CSRF returned %d %s", noCSRF.Code, noCSRF.Body.String())
+	}
+	stillActive := httptest.NewRecorder()
+	handler.ServeHTTP(stillActive, authenticatedRequest(http.MethodGet, "/api/v1/session", nil, active.cookie, ""))
+	if stillActive.Code != http.StatusOK {
+		t.Fatalf("session was deleted despite invalid CSRF: %d", stillActive.Code)
+	}
+
+	// Active session with valid CSRF -> 204 and session is deleted.
+	validLogout := httptest.NewRecorder()
+	handler.ServeHTTP(validLogout, authenticatedRequest(http.MethodDelete, "/api/v1/session", nil, active.cookie, active.csrf))
+	if validLogout.Code != http.StatusNoContent {
+		t.Fatalf("active logout with valid CSRF returned %d: %s", validLogout.Code, validLogout.Body.String())
+	}
+	afterLogout := httptest.NewRecorder()
+	handler.ServeHTTP(afterLogout, authenticatedRequest(http.MethodGet, "/api/v1/session", nil, active.cookie, ""))
+	if afterLogout.Code != http.StatusUnauthorized {
+		t.Fatalf("session remained active after logout: %d", afterLogout.Code)
+	}
+}

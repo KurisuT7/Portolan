@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Activity, Pencil, RefreshCw, Trash2 } from "lucide-react";
-import type { ApiForward, ApiForwardProbeHistory, ProbeHistoryRange } from "../lib/api";
+import { isAuthExpired, type ApiForward, type ApiForwardProbeHistory, type ProbeHistoryRange } from "../lib/api";
 import { serverEndpoint } from "../lib/endpoints";
 import { forwardTarget, regionParts, routeState } from "../lib/fleet";
 import { milliseconds, parseTime, percent, relativeTime, timeLabel } from "../lib/format";
@@ -58,7 +58,7 @@ export function ForwardPage({ id }: { id: string }) {
       setVersion((value) => value + 1);
       await refresh();
     } catch (error) {
-      toast(errorText(error), "bad");
+      if (!isAuthExpired(error)) toast(errorText(error), "bad");
     } finally {
       setProbing(false);
     }
@@ -143,6 +143,7 @@ export function ForwardPage({ id }: { id: string }) {
 }
 
 function Quality({ forward, version }: { forward: ApiForward; version: number }) {
+  const { sessionEpoch } = useFleet();
   const [range, setRange] = useState<ProbeHistoryRange>("24h");
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState<{ range: ProbeHistoryRange; history?: ApiForwardProbeHistory; error?: string } | null>(null);
@@ -152,10 +153,10 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
     api.probeHistory(forward.id, range, controller.signal)
       .then((history) => setResult({ range, history }))
       .catch((error) => {
-        if (!controller.signal.aborted) setResult((previous) => ({ range, history: previous?.range === range ? previous.history : undefined, error: errorText(error) }));
+        if (!controller.signal.aborted && !isAuthExpired(error)) setResult((previous) => ({ range, history: previous?.range === range ? previous.history : undefined, error: errorText(error) }));
       });
     return () => controller.abort();
-  }, [forward.id, range, version, reload]);
+  }, [forward.id, range, version, reload, sessionEpoch]);
 
   const history = result?.history;
   const loading = result?.range !== range;

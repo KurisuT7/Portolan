@@ -2,7 +2,7 @@
 
 import { Fragment, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowUpDown, Check, Plus } from "lucide-react";
-import { ApiError, type ApiForward, type ForwardInput } from "../lib/api";
+import { ApiError, isAuthExpired, type ApiForward, type ForwardInput } from "../lib/api";
 import { displayPort, serverEndpoint } from "../lib/endpoints";
 import { forwardTarget, regionParts, routeState } from "../lib/fleet";
 import { byteLength, milliseconds, percent } from "../lib/format";
@@ -47,7 +47,7 @@ export function ForwardsPage({ server }: { server?: string }) {
   const disabled = data.forwards.filter((forward) => !forward.enabled).length;
   function move(active: string, over: string) {
     const order = moveWithin(data.forwards.map((forward) => forward.id), rows.map((forward) => forward.id), active, over);
-    reorder("forwards", order).catch((failure) => toast(errorText(failure), "bad"));
+    reorder("forwards", order).catch((failure) => { if (!isAuthExpired(failure)) toast(errorText(failure), "bad"); });
   }
   return (
     <>
@@ -214,7 +214,9 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
       setSaved(result);
       await refresh();
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 0) {
+      if (isAuthExpired(failure)) {
+        // Re-authentication modal is open; preserve edits without showing a raw auth error.
+      } else if (failure instanceof ApiError && failure.status === 0) {
         setUncertain(true);
         setError("连接中断，无法确认是否已保存。请关闭窗口核对转发列表，避免重复创建或覆盖。");
         await refresh();

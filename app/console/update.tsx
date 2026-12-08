@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ArrowUpCircle } from "lucide-react";
-import { ApiError, type ApiPanelUpdate } from "../lib/api";
+import { ApiError, isAuthExpired, type ApiPanelUpdate } from "../lib/api";
 import { imageTag, panelUpdateView, releaseNotesUrl, updateOutcome, type PanelUpdateView } from "../lib/update";
 import { api, errorText } from "./data";
 import { CodeBlock, Dialog, ErrorText, Spinner, toast } from "./ui";
@@ -135,7 +135,7 @@ export function CheckUpdateButton({ control, onAvailable }: { control: PanelUpda
       else if (panelUpdateView(next).kind === "current") toast(`已是最新版本 ${next.current}`);
       else onAvailable();
     } catch (failure) {
-      toast(errorText(failure), "bad");
+      if (!isAuthExpired(failure)) toast(errorText(failure), "bad");
     } finally {
       setBusy(false);
     }
@@ -179,7 +179,7 @@ export function PanelUpdateDialog({ control, onClose }: { control: PanelUpdateCo
     try {
       await control.start(version);
     } catch (failure) {
-      setError(errorText(failure));
+      if (!isAuthExpired(failure)) setError(errorText(failure));
     } finally {
       setBusy(false);
     }

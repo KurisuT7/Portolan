@@ -257,15 +257,34 @@ export class ApiError extends Error {
     // Stable reason from the panel, such as "totp_required" or "login_locked".
     public code = "",
     public retryAfter = 0,
+    // True when an authenticated request failed because the session is missing or expired.
+    public authExpired = false,
   ) {
     super(message);
   }
+}
+
+export function isAuthExpired(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.authExpired;
 }
 
 export class PortolanApi {
   private csrf = "";
   // Panel clock minus browser clock, measured from the last server list.
   private clockOffset = 0;
+  private authExpiredListeners = new Set<() => void>();
+
+  onAuthExpired(listener: () => void) {
+    this.authExpiredListeners.add(listener);
+    return () => {
+      this.authExpiredListeners.delete(listener);
+    };
+  }
+
+  private notifyAuthExpired() {
+    this.csrf = "";
+    this.authExpiredListeners.forEach((listener) => listener());
+  }
 
   // Current time on the panel clock; heartbeat, probe and job timestamps are written with it.
   panelNow() {
@@ -306,8 +325,11 @@ export class PortolanApi {
   }
 
   async logout() {
-    await this.request<void>("/api/v1/session", { method: "DELETE" });
-    this.csrf = "";
+    try {
+      await this.request<void>("/api/v1/session", { method: "DELETE" });
+    } finally {
+      this.csrf = "";
+    }
   }
 
   async servers(signal?: AbortSignal) {
@@ -521,14 +543,15 @@ export class PortolanApi {
     init: RequestInit = {},
     includeCSRF = true,
     timeoutMs = 12_000,
+    allowCsrfRetry = true,
   ): Promise<T> {
+    const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     if (init.body) headers.set("Content-Type", "application/json");
     if (
       includeCSRF &&
       this.csrf &&
-      init.method &&
-      !["GET", "HEAD"].includes(init.method)
+      !["GET", "HEAD", "OPTIONS"].includes(method)
     ) {
       headers.set("X-CSRF-Token", this.csrf);
     }
@@ -552,6 +575,16 @@ export class PortolanApi {
           retryAfter = body.retry_after ?? 0;
         } catch (error) {
           if (controller.signal.aborted || init.signal?.aborted) throw error;
+        }
+        const isLoginOrLogout = path === "/api/v1/session" && (method === "POST" || method === "DELETE");
+        if (response.status === 401 && !isLoginOrLogout) {
+          this.notifyAuthExpired();
+          throw new ApiError(response.status, message, code, retryAfter, true);
+        }
+        if (response.status === 403 && code === "csrf_invalid" && allowCsrfRetry && includeCSRF) {
+          window.clearTimeout(timeout);
+          await this.session(init.signal ?? undefined);
+          return this.request<T>(path, init, includeCSRF, timeoutMs, false);
         }
         throw new ApiError(response.status, message, code, retryAfter);
       }

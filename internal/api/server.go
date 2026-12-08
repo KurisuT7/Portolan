@@ -114,7 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("POST /api/v1/session", s.login)
-	mux.HandleFunc("DELETE /api/v1/session", s.withAdmin(s.logout))
+	mux.HandleFunc("DELETE /api/v1/session", s.logout)
 	mux.HandleFunc("GET /api/v1/session", s.withAdmin(s.currentSession))
 	mux.HandleFunc("POST /api/v1/security/totp/setup", s.withAdmin(s.setupTOTP))
 	mux.HandleFunc("POST /api/v1/security/totp", s.withAdmin(s.enableTOTP))

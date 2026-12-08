@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Link2, Pencil, Plus, Trash2, X } from "lucide-react";
-import { ApiError, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type ClientExport, type SavedNode } from "../lib/api";
+import { ApiError, isAuthExpired, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type ClientExport, type SavedNode } from "../lib/api";
 import { displayPort, publicPort, serverHost } from "../lib/endpoints";
 import { regionParts } from "../lib/fleet";
 import { hostRanges, natPortHint } from "../lib/nat";
@@ -115,7 +115,7 @@ export function useNodeLink() {
       try {
         setFallback({ title: node.name, surge, value: await request });
       } catch (failure) {
-        toast(errorText(failure), "bad");
+        if (!isAuthExpired(failure)) toast(errorText(failure), "bad");
       }
     }
   }
@@ -187,7 +187,7 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
     try {
       setEditing(await api.getNode(node.id));
     } catch (failure) {
-      toast(errorText(failure), "bad");
+      if (!isAuthExpired(failure)) toast(errorText(failure), "bad");
     } finally {
       setOpening("");
     }
@@ -491,6 +491,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
     setBusy(true);
     setError("");
     setErrorIndex(null);
+    let authFailed = false;
     try {
       if (initial) {
         const draft = drafts[0];
@@ -514,7 +515,9 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
         toast(items.length > 1 ? `已创建 ${items.length} 个节点` : "节点已创建");
       }
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 0) {
+      if (isAuthExpired(failure)) {
+        authFailed = true;
+      } else if (failure instanceof ApiError && failure.status === 0) {
         setUncertain(true);
         setError(initial ? "连接中断，无法确认是否已保存。请关闭窗口核对节点列表。" : "连接中断，无法确认是否已创建。请关闭窗口核对节点列表，不要直接重试。");
       } else {
@@ -524,7 +527,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
         setError(message);
       }
     } finally {
-      await refresh();
+      if (!authFailed) await refresh();
       setBusy(false);
     }
   }

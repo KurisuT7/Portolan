@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ArrowUpCircle, RefreshCw } from "lucide-react";
-import type { ApiCoreRelease, ApiServer, CoreName } from "../lib/api";
+import { isAuthExpired, type ApiCoreRelease, type ApiServer, type CoreName } from "../lib/api";
 import { coreLabels, coreNames, coreSummary, coreTarget, serverCoreState } from "../lib/cores";
 import { routeHref } from "../lib/routing";
 import { api, errorText, useFleet } from "./data";
@@ -26,7 +26,7 @@ export function CoreDialog({ onClose }: { onClose: () => void }) {
 }
 
 function CoreTargetRow({ core }: { core: CoreName }) {
-  const { data, errors, refresh } = useFleet();
+  const { data, errors, sessionEpoch, refresh } = useFleet();
   const target = coreTarget(data.cores, core)?.version;
   const [releases, setReleases] = useState<ApiCoreRelease[] | null>(null);
   const [selected, setSelected] = useState("");
@@ -36,11 +36,18 @@ function CoreTargetRow({ core }: { core: CoreName }) {
   const summary = coreSummary(data.servers, core, data.cores);
   const label = coreLabels[core];
   useEffect(() => {
-    api.coreReleases(core).then(setReleases).catch((failure) => {
+    let cancelled = false;
+    api.coreReleases(core).then((items) => {
+      if (cancelled) return;
+      setError("");
+      setReleases(items);
+    }).catch((failure) => {
+      if (cancelled || isAuthExpired(failure)) return;
       setReleases([]);
       setError(errorText(failure));
     });
-  }, [core]);
+    return () => { cancelled = true; };
+  }, [core, sessionEpoch]);
   const versions = [...new Set([...(releases ?? []).map((release) => release.version), ...(target ? [target] : [])])];
   const choice = selected || target || versions[0] || "";
 
@@ -52,7 +59,7 @@ function CoreTargetRow({ core }: { core: CoreName }) {
       toast(`${label} 目标版本已设为 ${choice}`);
       await refresh();
     } catch (failure) {
-      setError(errorText(failure));
+      if (!isAuthExpired(failure)) setError(errorText(failure));
     } finally {
       setBusy("");
     }
@@ -67,7 +74,7 @@ function CoreTargetRow({ core }: { core: CoreName }) {
       setConfirming(false);
       await refresh();
     } catch (failure) {
-      setError(errorText(failure));
+      if (!isAuthExpired(failure)) setError(errorText(failure));
     } finally {
       setBusy("");
     }
@@ -138,7 +145,7 @@ export function CoreLine({ server, core, tone, detail }: { server: ApiServer; co
       toast(`已向 ${server.name} 下发 ${coreLabels[core]} 更新`);
       await refresh();
     } catch (failure) {
-      toast(errorText(failure), "bad");
+      if (!isAuthExpired(failure)) toast(errorText(failure), "bad");
     } finally {
       setBusy(false);
     }

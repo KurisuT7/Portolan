@@ -15,17 +15,17 @@ func (s *Server) withAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(s.sessionCookieName())
 		if err != nil {
-			writeError(w, http.StatusUnauthorized, "administrator session required")
+			writeErrorCode(w, http.StatusUnauthorized, "session_required", "administrator session required")
 			return
 		}
 		active, ok := s.sessions.get(cookie.Value)
 		if !ok {
-			writeError(w, http.StatusUnauthorized, "administrator session expired")
+			writeErrorCode(w, http.StatusUnauthorized, "session_expired", "administrator session expired")
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(active.csrf)) != 1 {
-				writeError(w, http.StatusForbidden, "valid CSRF token required")
+				writeErrorCode(w, http.StatusForbidden, "csrf_invalid", "valid CSRF token required")
 				return
 			}
 		}

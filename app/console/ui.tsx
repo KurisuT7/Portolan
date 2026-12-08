@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Copy, LoaderCircle, Search, X } from "lucide-react";
-import type { ApiForwardProbeHistoryPoint, ApiNode } from "../lib/api";
+import { isAuthExpired, type ApiForwardProbeHistoryPoint, type ApiNode } from "../lib/api";
 import { protocolShort } from "../lib/nodes";
 import { hasLatency } from "../lib/quality";
 import type { StatusTone } from "../lib/status";
@@ -184,7 +184,7 @@ export function ConfirmDelete({ title, name, description, disabled = false, onCo
       await onConfirm();
       onClose();
     } catch (failure) {
-      setError(errorText(failure));
+      if (!isAuthExpired(failure)) setError(errorText(failure));
       setBusy(false);
     }
   }

@@ -35,6 +35,8 @@ export function useConsole() {
   const [errors, setErrors] = useState<ResourceErrors>({});
   const [lastSuccess, setLastSuccess] = useState<Partial<Record<Resource, number>>>({});
   const [session, setSession] = useState<Session>("checking");
+  const [expired, setExpired] = useState(false);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
   const [info, setInfo] = useState<ApiSession | null>(null);
   const [connectionError, setConnectionError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -42,9 +44,14 @@ export function useConsole() {
   const [fetchedAt, setFetchedAt] = useState(0);
   const [syncedAt, setSyncedAt] = useState(0);
   const inflight = useRef<AbortController | null>(null);
+  const sessionRef = useRef<Session>(session);
   // Orders not yet confirmed by the panel win over a refresh that read the previous one.
   const pendingOrder = useRef<Partial<Record<Sortable, string[]>>>({});
   const saving = useRef<Promise<unknown>>(Promise.resolve());
+
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
 
   const clear = useCallback(() => {
     setData(empty);
@@ -62,8 +69,12 @@ export function useConsole() {
     if (controller.signal.aborted) return false;
     setRefreshing(false);
     if (results.some((result) => result.status === "rejected" && result.reason instanceof ApiError && result.reason.status === 401)) {
-      clear();
-      setSession("login");
+      if (sessionRef.current === "ready") {
+        setExpired(true);
+      } else {
+        clear();
+        setSession("login");
+      }
       return false;
     }
     const now = api.panelNow();
@@ -96,12 +107,16 @@ export function useConsole() {
     setData((previous) => ({ ...previous, [collection]: applyOrder<{ id: string }>(previous[collection], ids) }));
     const save = saving.current.then(() => api.reorder(collection, ids));
     saving.current = save.catch(() => undefined);
+    let authFailed = false;
     try {
       await save;
+    } catch (failure) {
+      authFailed = failure instanceof ApiError && failure.authExpired;
+      throw failure;
     } finally {
       if (pendingOrder.current[collection] === ids) {
         delete pendingOrder.current[collection];
-        await refresh();
+        if (!authFailed) await refresh();
       }
     }
   }, [refresh]);
@@ -111,6 +126,7 @@ export function useConsole() {
       setInfo(await api.session(signal));
       if (await refresh()) {
         setConnectionError("");
+        setExpired(false);
         setSession("ready");
       }
     } catch (error) {
@@ -132,6 +148,15 @@ export function useConsole() {
 
   useEffect(() => {
     if (session !== "ready") return;
+    return api.onAuthExpired(() => {
+      inflight.current?.abort();
+      setRefreshing(false);
+      setExpired(true);
+    });
+  }, [session]);
+
+  useEffect(() => {
+    if (session !== "ready" || expired) return;
     const refreshVisible = () => {
       if (document.visibilityState === "visible") void refresh();
     };
@@ -141,17 +166,25 @@ export function useConsole() {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [refresh, session]);
+  }, [refresh, session, expired]);
 
   async function login(token: string, code = "") {
     setInfo(await api.login(token, code));
+    const wasReady = sessionRef.current === "ready";
+    setExpired(false);
+    if (wasReady) setSessionEpoch((value) => value + 1);
     if (await refresh()) setSession("ready");
   }
 
   async function logout() {
-    await api.logout();
+    try {
+      await api.logout();
+    } catch (failure) {
+      if (!(failure instanceof ApiError && failure.status === 401)) throw failure;
+    }
     inflight.current?.abort();
     clear();
+    setExpired(false);
     setInfo(null);
     setSession("login");
   }
@@ -161,7 +194,7 @@ export function useConsole() {
     setInfo(await api.session());
   }
 
-  return { data, errors, lastSuccess, session, info, connectionError, refreshing, fetchedAt, syncedAt, refresh, reorder, connect, login, logout, reloadSession };
+  return { data, errors, lastSuccess, session, expired, sessionEpoch, info, connectionError, refreshing, fetchedAt, syncedAt, refresh, reorder, connect, login, logout, reloadSession };
 }
 
 export type ConsoleControl = ReturnType<typeof useConsole>;
@@ -171,6 +204,7 @@ export type FleetContextValue = {
   index: FleetIndex;
   errors: ResourceErrors;
   now: number;
+  sessionEpoch: number;
   refresh: () => Promise<boolean>;
   reorder: (collection: Sortable, ids: string[]) => Promise<void>;
   // Version of the running panel.

@@ -113,7 +113,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(s.sessionCookieName()); err == nil {
-		s.sessions.delete(cookie.Value)
+		if active, ok := s.sessions.get(cookie.Value); ok {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(active.csrf)) != 1 {
+				writeErrorCode(w, http.StatusForbidden, "csrf_invalid", "valid CSRF token required")
+				return
+			}
+			s.sessions.delete(cookie.Value)
+		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: s.sessionCookieName(), Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, Secure: s.secureCookies, SameSite: http.SameSiteStrictMode})

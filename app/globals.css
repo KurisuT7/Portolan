@@ -156,6 +156,8 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; font-variant-num
 .btn-danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad); filter: brightness(1.08); }
 .btn-danger-quiet { color: var(--bad); }
 .btn-danger-quiet:hover:not(:disabled) { border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: var(--bad-soft); }
+.btn-ghost { border-color: transparent; background: transparent; color: var(--text-2); }
+.btn-ghost:hover:not(:disabled) { border-color: transparent; background: var(--card-2); color: var(--text); }
 .btn-sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; }
 .btn-block { width: 100%; height: 40px; }
 
@@ -780,6 +782,13 @@ kbd { padding: 1px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--li
   overscroll-behavior: contain;
 }
 .dialog-wide { width: min(720px, calc(100vw - 32px)); }
+.reauth-dialog { width: min(420px, calc(100vw - 32px)); padding: 24px; }
+.reauth-form { display: grid; gap: 18px; }
+.reauth-head { display: flex; align-items: center; gap: 10px; }
+.reauth-head svg { flex-shrink: 0; color: var(--warn); }
+.reauth-head h2 { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+.reauth-desc { margin-top: 10px; color: var(--text-2); font-size: 13.5px; line-height: 1.6; }
+.reauth-actions { display: grid; gap: 8px; }
 .dialog::backdrop,
 .palette::backdrop { background: var(--backdrop); backdrop-filter: blur(4px); }
 .dialog-header {
@@ -965,6 +974,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 
   .dialog,
   .dialog-wide { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); border-radius: 18px; }
+  .reauth-dialog { width: calc(100vw - 24px); padding: 20px; }
   .dialog-body { padding: 18px 16px; }
   .dialog-footer { padding: 12px 16px; }
   .form-grid,

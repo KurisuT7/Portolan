@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, RefreshCw } from "lucide-react";
-import type { ApiTrafficItem, ApiTrafficPoint, TrafficKind, TrafficRange } from "../lib/api";
+import { isAuthExpired, type ApiTrafficItem, type ApiTrafficPoint, type TrafficKind, type TrafficRange } from "../lib/api";
 import { serverState } from "../lib/status";
 import { axisLabel, byteParts, byteScale, cycleDays, cycleWord, formatBytes, formatRate, periodLabel, portErrorText, portsCounted, seriesTotal, totalBytes, trafficOf } from "../lib/traffic";
 import { sampleIndexAt } from "../lib/quality";
@@ -34,7 +34,7 @@ type Result = { key: string; range: TrafficRange; points?: ApiTrafficPoint[]; er
 // The traffic of a server or forward: the current cycle's totals, current
 // rates and a history by hour, day or cycle in the browser's time zone.
 export function TrafficPanel({ kind, id, serverId, children }: { kind: Exclude<TrafficKind, "node">; id: string; serverId: string; children?: ReactNode }) {
-  const { errors, index, now } = useFleet();
+  const { errors, index, now, sessionEpoch } = useFleet();
   const [range, setRange] = useState<TrafficRange>("24h");
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
@@ -49,10 +49,10 @@ export function TrafficPanel({ kind, id, serverId, children }: { kind: Exclude<T
     api.trafficHistory(kind, id, range, controller.signal)
       .then((points) => setResult({ key, range, points }))
       .catch((error) => {
-        if (!controller.signal.aborted) setResult((previous) => ({ key, range, points: previous?.key === key ? previous.points : undefined, error: errorText(error) }));
+        if (!controller.signal.aborted && !isAuthExpired(error)) setResult((previous) => ({ key, range, points: previous?.key === key ? previous.points : undefined, error: errorText(error) }));
       });
     return () => controller.abort();
-  }, [kind, id, range, key, minute, reload]);
+  }, [kind, id, range, key, minute, reload, sessionEpoch]);
 
   const server = trafficOf(index.traffic, "server", serverId);
   const item = trafficOf(index.traffic, kind, id);

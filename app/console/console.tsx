@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { CircleAlert, LogOut, RefreshCw, Search, Shield, ShieldCheck } from "lucide-react";
-import { ApiError, type TotpSetup } from "../lib/api";
+import { ApiError, isAuthExpired, type TotpSetup } from "../lib/api";
 import { buildIndex } from "../lib/fleet";
 import { clockLabel } from "../lib/format";
 import { routeHref, type Route } from "../lib/routing";
@@ -82,6 +82,7 @@ function waitLabel(seconds: number) {
 }
 
 function securityError(failure: unknown) {
+  if (isAuthExpired(failure)) return "";
   if (!(failure instanceof ApiError)) return errorText(failure);
   if (failure.code === "login_locked") return `失败次数过多，请 ${waitLabel(failure.retryAfter)}后再试`;
   if (failure.code === "totp_locked") return `验证码错误次数过多，请 ${waitLabel(failure.retryAfter)}后再试`;
@@ -101,11 +102,23 @@ function enteredCode(form: HTMLFormElement) {
   return String(new FormData(form).get("code") || "").replace(/\s/g, "");
 }
 
-function Login({ login }: { login: (token: string, code?: string) => Promise<void> }) {
+function Login({
+  login,
+  reauth = false,
+  titleId,
+  onLogout,
+}: {
+  login: (token: string, code?: string) => Promise<void>;
+  reauth?: boolean;
+  titleId?: string;
+  onLogout?: () => Promise<void>;
+}) {
   const [busy, setBusy] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState("");
   // Kept after the panel asks for a two-step verification code.
   const [token, setToken] = useState("");
+  const locked = busy || signingOut;
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const entered = token || String(new FormData(event.currentTarget).get("token") || "");
@@ -119,9 +132,34 @@ function Login({ login }: { login: (token: string, code?: string) => Promise<voi
       setBusy(false);
     }
   }
+  async function signOut() {
+    if (!onLogout) return;
+    setSigningOut(true);
+    setError("");
+    try {
+      await onLogout();
+    } catch (failure) {
+      setError(errorText(failure));
+      setSigningOut(false);
+    }
+  }
   return (
-    <form className="gate-form" onSubmit={submit}>
-      <h1>{token ? "两步验证" : "登录"}</h1>
+    <form className={reauth ? "reauth-form" : "gate-form"} onSubmit={submit}>
+      {reauth ? (
+        <div>
+          <div className="reauth-head">
+            <CircleAlert size={20} aria-hidden="true" />
+            <h2 id={titleId}>{token ? "两步验证" : "会话已过期"}</h2>
+          </div>
+          <p className="reauth-desc">
+            {token
+              ? "请输入验证器应用里的 6 位验证码。验证通过后可继续当前编辑，未保存的表单内容不会丢失。"
+              : "登录会话已失效或面板已重启。重新登录后可继续当前编辑，未保存的表单内容不会丢失。"}
+          </p>
+        </div>
+      ) : (
+        <h1>{token ? "两步验证" : "登录"}</h1>
+      )}
       {token ? (
         <Field label="验证码" hint="验证器应用里显示的 6 位数字">
           <CodeInput />
@@ -129,20 +167,59 @@ function Login({ login }: { login: (token: string, code?: string) => Promise<voi
       ) : (
         <label className="field">
           <span className="field-label">管理员令牌</span>
-          <input name="token" type="password" autoComplete="current-password" required autoFocus />
+          <input
+            name="token"
+            type="password"
+            autoComplete="current-password"
+            placeholder={reauth ? "请输入管理员令牌" : undefined}
+            required
+            autoFocus
+          />
         </label>
       )}
       <ErrorText>{error}</ErrorText>
-      <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
-        {busy && <Spinner size={15} />}
-        {token ? "验证" : "登录"}
-      </button>
-      {token && (
-        <button type="button" className="btn btn-block" disabled={busy} onClick={() => { setToken(""); setError(""); }}>
-          重新输入令牌
+      <div className="reauth-actions">
+        <button className="btn btn-primary btn-block" type="submit" disabled={locked}>
+          {busy && <Spinner size={15} />}
+          {reauth ? (token ? "验证并继续" : "重新登录并继续") : (token ? "验证" : "登录")}
         </button>
-      )}
+        {token && (
+          <button type="button" className="btn btn-block" disabled={locked} onClick={() => { setToken(""); setError(""); }}>
+            重新输入令牌
+          </button>
+        )}
+        {reauth && onLogout && (
+          <button type="button" className="btn btn-ghost btn-block" disabled={locked} onClick={() => void signOut()}>
+            {signingOut && <Spinner size={15} />}
+            退出到登录页
+          </button>
+        )}
+      </div>
     </form>
+  );
+}
+
+function ReauthDialog({ control }: { control: ConsoleControl }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const dialog = ref.current!;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      opener?.focus();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="dialog reauth-dialog"
+      aria-labelledby={titleId}
+      onCancel={(event) => event.preventDefault()}
+    >
+      <Login reauth titleId={titleId} login={control.login} onLogout={control.logout} />
+    </dialog>
   );
 }
 
@@ -172,7 +249,7 @@ function SecurityDialog({ control, onClose }: { control: ConsoleControl; onClose
     try {
       setSetup(await api.setupTotp());
     } catch (failure) {
-      setError(securityError(failure));
+      if (!isAuthExpired(failure)) setError(securityError(failure));
     } finally {
       setBusy(false);
     }
@@ -189,6 +266,10 @@ function SecurityDialog({ control, onClose }: { control: ConsoleControl; onClose
       toast(enabled ? "已关闭两步验证" : "已开启两步验证，其他已登录的会话已退出");
       onClose();
     } catch (failure) {
+      if (isAuthExpired(failure)) {
+        setBusy(false);
+        return;
+      }
       if (failure instanceof ApiError && failure.code === "totp_setup_expired") setSetup(null);
       setError(securityError(failure));
       setBusy(false);
@@ -243,13 +324,13 @@ function SecurityDialog({ control, onClose }: { control: ConsoleControl; onClose
 
 function Shell({ control }: { control: ConsoleControl }) {
   const route = useRoute();
-  const { data, errors, fetchedAt, refresh, reorder } = control;
+  const { data, errors, fetchedAt, sessionEpoch, refresh, reorder } = control;
   const index = useMemo(() => buildIndex(data), [data]);
   const version = control.info?.version ?? "";
   const agentVersion = control.info?.agent_version ?? "";
   const fleet = useMemo(
-    () => ({ data, index, errors, now: fetchedAt, refresh, reorder, version, agentVersion }),
-    [data, index, errors, fetchedAt, refresh, reorder, version, agentVersion],
+    () => ({ data, index, errors, now: fetchedAt, sessionEpoch, refresh, reorder, version, agentVersion }),
+    [data, index, errors, fetchedAt, sessionEpoch, refresh, reorder, version, agentVersion],
   );
   const [palette, setPalette] = useState(false);
   const [security, setSecurity] = useState(false);
@@ -261,6 +342,7 @@ function Shell({ control }: { control: ConsoleControl }) {
     window.scrollTo(0, 0);
   }, [pageKey]);
   useEffect(() => {
+    if (control.expired) return;
     function shortcut(event: KeyboardEvent) {
       if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
@@ -269,10 +351,10 @@ function Shell({ control }: { control: ConsoleControl }) {
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, []);
+  }, [control.expired]);
   return (
     <FleetProvider value={fleet}>
-      <HistoryProvider forwards={data.forwards}>
+      <HistoryProvider forwards={data.forwards} sessionEpoch={sessionEpoch}>
         <div className="app">
           <Header
             route={route}
@@ -305,6 +387,7 @@ function Shell({ control }: { control: ConsoleControl }) {
           {creating === "server" && <ServerForm onClose={() => setCreating(null)} />}
           {creating === "node" && data.servers.length > 0 && <NodeForm onClose={() => setCreating(null)} />}
           {creating === "forward" && data.servers.length > 0 && <ForwardForm onClose={() => setCreating(null)} />}
+          {control.expired && <ReauthDialog control={control} />}
           <Toaster />
         </div>
       </HistoryProvider>
@@ -327,7 +410,7 @@ function Header({ route, control, panelUpdate, onSearch, onSecurity, onUpdate }:
     try {
       await control.logout();
     } catch (failure) {
-      toast(errorText(failure), "bad");
+      if (!isAuthExpired(failure)) toast(errorText(failure), "bad");
     }
   }
   return (

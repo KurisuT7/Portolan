@@ -3,7 +3,7 @@
 import { Fragment, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowUpCircle, ArrowUpDown, Check, Cpu, KeyRound, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { agentUpdateState, agentUpdateSummary } from "../lib/agent";
-import type { ApiServer, CreateServerResponse } from "../lib/api";
+import { isAuthExpired, type ApiServer, type CreateServerResponse } from "../lib/api";
 import { displayPort, serverHost } from "../lib/endpoints";
 import { describeMapping, mappedPortCount, mappingRows, parseMappingRows, type MappingRow } from "../lib/nat";
 import { regionParts, targetsServer } from "../lib/fleet";
@@ -36,7 +36,7 @@ export function ServersPage() {
   const rows = data.servers.filter((server) => matches(server, query));
   function move(active: string, over: string) {
     const order = moveWithin(data.servers.map((server) => server.id), rows.map((server) => server.id), active, over);
-    reorder("servers", order).catch((failure) => toast(errorText(failure), "bad"));
+    reorder("servers", order).catch((failure) => { if (!isAuthExpired(failure)) toast(errorText(failure), "bad"); });
   }
   return (
     <>
@@ -89,7 +89,7 @@ function AgentUpdates() {
       setConfirming(false);
       await refresh();
     } catch (failure) {
-      toast(errorText(failure), "bad");
+      if (!isAuthExpired(failure)) toast(errorText(failure), "bad");
     } finally {
       setBusy(false);
     }
@@ -271,7 +271,7 @@ function ServerFacts({ server }: { server: ApiServer }) {
       toast("已重新提交当前配置");
       await refresh();
     } catch (failure) {
-      toast(errorText(failure), "bad");
+      if (!isAuthExpired(failure)) toast(errorText(failure), "bad");
     } finally {
       setBusy(false);
     }
@@ -344,7 +344,7 @@ function AgentUpdate({ server }: { server: ApiServer }) {
       toast(`已向 ${server.name} 下发 Agent 更新`);
       await refresh();
     } catch (failure) {
-      toast(errorText(failure), "bad");
+      if (!isAuthExpired(failure)) toast(errorText(failure), "bad");
     } finally {
       setBusy(false);
     }
@@ -405,7 +405,7 @@ function InstallPanel({ server }: { server: ApiServer }) {
     try {
       setEnrollment(await api.renewEnrollment(server.id));
     } catch (failure) {
-      toast(errorText(failure), "bad");
+      if (!isAuthExpired(failure)) toast(errorText(failure), "bad");
     } finally {
       setBusy(false);
     }
@@ -446,7 +446,7 @@ function InstallDialog({ server, onClose }: { server: ApiServer; onClose: () => 
     try {
       setEnrollment(await api.renewEnrollment(server.id));
     } catch (failure) {
-      setError(errorText(failure));
+      if (!isAuthExpired(failure)) setError(errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -535,7 +535,7 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
       setEnrollment(await api.createServer({ name: text("name") }));
       await refresh();
     } catch (failure) {
-      setError(errorText(failure));
+      if (!isAuthExpired(failure)) setError(errorText(failure));
     } finally {
       setBusy(false);
     }
