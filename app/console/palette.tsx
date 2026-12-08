@@ -1,26 +1,23 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useMemo, useState, type KeyboardEvent } from "react";
 import { CornerDownLeft, Search } from "lucide-react";
 import { displayPort, serverEndpoint, serverHost } from "../lib/endpoints";
 import { protocolShort } from "../lib/nodes";
 import type { Route } from "../lib/routing";
 import { useFleet } from "./data";
 import { navigate } from "./hooks";
+import { useModalDialog } from "./ui";
 
 export type PaletteAction = "server" | "node" | "forward";
 type Item = { key: string; group: string; label: string; hint?: string; run: () => void };
 
 export function CommandPalette({ onClose, onAction }: { onClose: () => void; onAction: (action: PaletteAction) => void }) {
   const { data, index } = useFleet();
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = useModalDialog();
+  const groupIdPrefix = useId();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
 
   const items = useMemo(() => {
     const go = (route: Route) => () => navigate(route);
@@ -49,6 +46,19 @@ export function CommandPalette({ onClose, onAction }: { onClose: () => void; onA
     return all.filter((item) => `${item.label} ${item.hint ?? ""}`.toLowerCase().includes(needle)).slice(0, 30);
   }, [data, index, onAction, query]);
 
+  const groups = useMemo(() => {
+    const grouped: Array<{ name: string; id: string; items: Array<{ item: Item; position: number }> }> = [];
+    items.forEach((item, position) => {
+      const last = grouped[grouped.length - 1];
+      if (last && last.name === item.group) {
+        last.items.push({ item, position });
+      } else {
+        grouped.push({ name: item.group, id: `${groupIdPrefix}-${grouped.length}`, items: [{ item, position }] });
+      }
+    });
+    return grouped;
+  }, [groupIdPrefix, items]);
+
   const current = Math.min(active, Math.max(0, items.length - 1));
   function choose(item: Item | undefined) {
     if (!item) return;
@@ -56,18 +66,23 @@ export function CommandPalette({ onClose, onAction }: { onClose: () => void; onA
     item.run();
   }
   function keyboard(event: KeyboardEvent<HTMLInputElement>) {
+    if (!items.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setActive((current + step + items.length) % Math.max(1, items.length));
-    }
-    if (event.key === "Enter") {
+      setActive((current + step + items.length) % items.length);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setActive(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setActive(items.length - 1);
+    } else if (event.key === "Enter") {
       event.preventDefault();
       choose(items[current]);
     }
   }
 
-  let group = "";
   return (
     <dialog
       ref={ref}
@@ -76,32 +91,34 @@ export function CommandPalette({ onClose, onAction }: { onClose: () => void; onA
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === ref.current) onClose(); }}
     >
-      <label className="palette-input">
+      <div className="palette-input">
         <Search size={17} aria-hidden="true" />
         <input
           autoFocus
           value={query}
+          aria-label="搜索服务器、转发、节点，或输入操作"
+          aria-autocomplete="list"
           placeholder="搜索服务器、转发、节点，或输入操作"
           onChange={(event) => { setQuery(event.target.value); setActive(0); }}
           onKeyDown={keyboard}
           role="combobox"
-          aria-expanded="true"
+          aria-expanded={items.length > 0}
           aria-controls="palette-list"
           aria-activedescendant={items[current] ? `palette-${items[current].key}` : undefined}
         />
-        <kbd>Esc</kbd>
-      </label>
-      <ul className="palette-list" id="palette-list" role="listbox">
-        {items.map((item, position) => {
-          const heading = item.group !== group ? item.group : "";
-          group = item.group;
-          return (
-            <li key={item.key} role="presentation">
-              {heading && <span className="palette-group">{heading}</span>}
+        <kbd aria-hidden="true">Esc</kbd>
+      </div>
+      <div className="palette-list" id="palette-list" role="listbox" aria-label="搜索结果" hidden={!items.length}>
+        {groups.map((group) => (
+          <div key={group.name} role="group" aria-labelledby={group.id}>
+            <span id={group.id} className="palette-group" role="presentation">{group.name}</span>
+            {group.items.map(({ item, position }) => (
               <button
+                key={item.key}
                 type="button"
                 id={`palette-${item.key}`}
                 role="option"
+                tabIndex={-1}
                 aria-selected={position === current}
                 onMouseMove={() => setActive(position)}
                 onClick={() => choose(item)}
@@ -110,11 +127,11 @@ export function CommandPalette({ onClose, onAction }: { onClose: () => void; onA
                 {item.hint && <span className="palette-hint">{item.hint}</span>}
                 {position === current && <CornerDownLeft size={14} aria-hidden="true" />}
               </button>
-            </li>
-          );
-        })}
-        {!items.length && <li className="palette-empty">没有匹配的结果</li>}
-      </ul>
+            ))}
+          </div>
+        ))}
+      </div>
+      {!items.length && <p className="palette-empty" role="status">没有匹配的结果</p>}
     </dialog>
   );
 }

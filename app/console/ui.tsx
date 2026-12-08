@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Copy, LoaderCircle, Search, X } from "lucide-react";
 import type { ApiForwardProbeHistoryPoint, ApiNode } from "../lib/api";
@@ -125,6 +125,24 @@ export function Section({ title, count, actions, children }: { title: string; co
   );
 }
 
+export function useModalDialog() {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+      const activeDialog = document.activeElement instanceof HTMLElement ? document.activeElement.closest("dialog[open]") : null;
+      if ((!activeDialog || activeDialog === dialog) && opener?.isConnected) {
+        opener.focus();
+      }
+    };
+  }, []);
+  return ref;
+}
+
 export function Dialog({ title, onClose, busy = false, wide = false, children }: {
   title: string;
   onClose: () => void;
@@ -132,20 +150,11 @@ export function Dialog({ title, onClose, busy = false, wide = false, children }:
   wide?: boolean;
   children: ReactNode;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = useModalDialog();
   const titleId = useId();
   useEffect(() => {
-    const dialog = ref.current!;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialog.showModal();
-    return () => {
-      dialog.close();
-      opener?.focus();
-    };
-  }, []);
-  useEffect(() => {
     ref.current?.scrollTo(0, 0);
-  }, [title]);
+  }, [ref, title]);
   return (
     <dialog
       ref={ref}
@@ -266,39 +275,115 @@ export function CodeBlock({ value, label }: { value: string; label: string }) {
 type MenuItem = { label: string; onSelect: () => void };
 const menuItemHeight = 34;
 const menuPadding = 12;
+const menuItemSelector = '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)';
+
+function getMenuItems(menu: HTMLElement | null) {
+  return menu ? [...menu.querySelectorAll<HTMLButtonElement>(menuItemSelector)] : [];
+}
+
+export function useMenuOverlay({
+  open,
+  onOpenChange,
+  closeOnViewportChange = false,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  closeOnViewportChange?: boolean;
+}) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const initialFocus = useRef<"first" | "last">("first");
+  const onOpenChangeRef = useRef(onOpenChange);
+  useEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  }, [onOpenChange]);
+
+  useEffect(() => {
+    if (!open) return;
+    const items = getMenuItems(menuRef.current);
+    const checked = items.find((item) => item.getAttribute("aria-checked") === "true");
+    const target = checked ?? (initialFocus.current === "last" ? items[items.length - 1] : items[0]);
+    initialFocus.current = "first";
+    target?.focus({ preventScroll: true });
+
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== "Escape" && event.key !== "Tab") return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        // For Tab, focus returns to the trigger before default navigation continues in page order.
+        triggerRef.current?.focus();
+      } else if (event.type === "pointerdown" && [menuRef.current, triggerRef.current].some((element) => element?.contains(event.target as Node))) {
+        return;
+      }
+      onOpenChangeRef.current(false);
+    };
+
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    if (closeOnViewportChange) {
+      window.addEventListener("resize", close);
+      window.addEventListener("scroll", close, true);
+    }
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+      if (closeOnViewportChange) {
+        window.removeEventListener("resize", close);
+        window.removeEventListener("scroll", close, true);
+      }
+    };
+  }, [open, closeOnViewportChange]);
+
+  function onTriggerKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    initialFocus.current = event.key === "ArrowUp" ? "last" : "first";
+    if (!open) onOpenChange(true);
+  }
+
+  function onMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const buttons = getMenuItems(event.currentTarget);
+    if (!buttons.length) return;
+    if (event.key === "Home") {
+      buttons[0]?.focus();
+      return;
+    }
+    if (event.key === "End") {
+      buttons[buttons.length - 1]?.focus();
+      return;
+    }
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    const next = index < 0 ? (step > 0 ? 0 : buttons.length - 1) : (index + step + buttons.length) % buttons.length;
+    buttons[next]?.focus();
+  }
+
+  function select(onSelect: () => void) {
+    onOpenChange(false);
+    triggerRef.current?.focus();
+    onSelect();
+  }
+
+  return { triggerRef, menuRef, onTriggerKeyDown, onMenuKeyDown, select };
+}
 
 // The menu renders in the page root, so lists and cards that clip their content do not cut it off.
 export function MenuButton({ label, items, children, title, disabled }: { label: string; items: MenuItem[]; children: ReactNode; title?: string; disabled?: boolean }) {
   const [place, setPlace] = useState<{ top: number; right: number } | null>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!place) return;
-    menu.current?.querySelector("button")?.focus({ preventScroll: true });
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent) {
-        if (event.key !== "Escape" && event.key !== "Tab") return;
-        // Tab then moves on from the trigger, in page order.
-        trigger.current?.focus();
-      } else if (event.type === "pointerdown" && [menu.current, trigger.current].some((element) => element?.contains(event.target as Node))) {
-        return;
-      }
-      setPlace(null);
-    };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", close);
-    window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", close);
-      window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
-    };
-  }, [place]);
-  function toggle() {
-    if (place || !trigger.current) return setPlace(null);
-    const rect = trigger.current.getBoundingClientRect();
+  const { triggerRef, menuRef, onTriggerKeyDown, onMenuKeyDown, select } = useMenuOverlay({
+    open: !!place,
+    onOpenChange: (next) => (next ? openMenu() : setPlace(null)),
+    closeOnViewportChange: true,
+  });
+  function openMenu() {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
     const height = items.length * menuItemHeight + menuPadding;
     // Near the bottom of the viewport the menu opens upwards.
     const top = rect.bottom + 6 + height > window.innerHeight ? rect.top - 6 - height : rect.bottom + 6;
@@ -306,33 +391,35 @@ export function MenuButton({ label, items, children, title, disabled }: { label:
   }
   return (
     <>
-      <button ref={trigger} type="button" className="btn btn-sm" title={title} disabled={disabled} aria-haspopup="menu" aria-expanded={!!place} onClick={toggle}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="btn btn-sm"
+        title={title}
+        disabled={disabled}
+        aria-haspopup="menu"
+        aria-expanded={!!place}
+        onClick={() => (place ? setPlace(null) : openMenu())}
+        onKeyDown={onTriggerKeyDown}
+      >
         {children}
       </button>
       {place && createPortal(
         <div
-          ref={menu}
+          ref={menuRef}
           className="menu menu-floating"
           role="menu"
           aria-label={label}
           style={{ top: place.top, right: place.right }}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            const buttons = [...event.currentTarget.querySelectorAll("button")];
-            const next = buttons.indexOf(document.activeElement as HTMLButtonElement) + (event.key === "ArrowDown" ? 1 : -1);
-            buttons[(next + buttons.length) % buttons.length]?.focus();
-          }}
+          onKeyDown={onMenuKeyDown}
         >
           {items.map((item) => (
             <button
               key={item.label}
               type="button"
               role="menuitem"
-              onClick={() => {
-                setPlace(null);
-                item.onSelect();
-              }}
+              tabIndex={-1}
+              onClick={() => select(item.onSelect)}
             >
               {item.label}
             </button>

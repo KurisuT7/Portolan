@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import { parseThemePreference, resolveTheme, themeBackgrounds, themeStorageKey, type ThemePreference } from "../lib/theme";
+import { useMenuOverlay } from "./ui";
 
 const lightQuery = "(prefers-color-scheme: light)";
 const listeners = new Set<() => void>();
@@ -80,38 +81,34 @@ const choices: Array<{ value: ThemePreference; label: string; icon: typeof Sun }
 export function ThemeMenu() {
   const preference = useThemePreference();
   const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", close);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", close);
-    };
-  }, [open]);
+  const { triggerRef, menuRef, onTriggerKeyDown, onMenuKeyDown, select } = useMenuOverlay({ open, onOpenChange: setOpen });
   const current = choices.find((choice) => choice.value === preference) ?? choices[0];
   const Icon = current.icon;
   return (
-    <div className="menu-anchor" ref={root}>
-      <button className="icon-btn" aria-label={`外观：${current.label}`} title={`外观：${current.label}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        <Icon size={17} />
+    <div className="menu-anchor">
+      <button
+        ref={triggerRef}
+        type="button"
+        className="icon-btn"
+        aria-label={`外观：${current.label}`}
+        title={`外观：${current.label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        onKeyDown={onTriggerKeyDown}
+      >
+        <Icon size={17} aria-hidden="true" />
       </button>
       {open && (
-        <div className="menu" role="menu" aria-label="外观">
+        <div ref={menuRef} className="menu" role="menu" aria-label="外观" onKeyDown={onMenuKeyDown}>
           {choices.map((choice) => (
             <button
               key={choice.value}
               type="button"
               role="menuitemradio"
+              tabIndex={-1}
               aria-checked={choice.value === preference}
-              onClick={() => {
-                setThemePreference(choice.value);
-                setOpen(false);
-              }}
+              onClick={() => select(() => setThemePreference(choice.value))}
             >
               <choice.icon size={15} aria-hidden="true" />
               {choice.label}
