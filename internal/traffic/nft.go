@@ -29,6 +29,7 @@ var (
 	tableHandle = regexp.MustCompile(`^table inet ` + Table + ` \{\s*#\s*handle\s+(\d+)`)
 	counterHead = regexp.MustCompile(`^counter\s+"?([A-Za-z0-9_]+)"?\s*\{`)
 	counterBody = regexp.MustCompile(`\bpackets\s+\d+\s+bytes\s+(\d+)`)
+	chainHead   = regexp.MustCompile(`^chain\s+"?([A-Za-z0-9_]+)"?\s*\{`)
 )
 
 // Accounting keeps one received and one sent counter per port. Counters are
@@ -43,11 +44,17 @@ type Accounting struct {
 	mu sync.Mutex
 	// active records that this process installed rules that are still in place.
 	active bool
+	// appliedPorts is the normalized sorted port set currently installed.
+	appliedPorts []uint16
+	// cachedBinary stores the resolved nft path for cachedBinaryConfig.
+	cachedBinary       string
+	cachedBinaryConfig string
 }
 
 // Counters makes the table count exactly the given ports and returns their
-// values with the table's epoch. The rules are rewritten on every call, which
-// restores them if another tool flushed the table.
+// values with the table's epoch. When the tracked port set is unchanged, it
+// reads the table without rewriting rules and self-heals once if another tool
+// deleted the table, flushed a chain, or removed a tracked counter.
 func (a *Accounting) Counters(ctx context.Context, bootID string, ports []uint16) (string, []model.PortTraffic, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -59,24 +66,47 @@ func (a *Accounting) Counters(ctx context.Context, bootID string, ports []uint16
 		// A host without Portolan ports is left untouched.
 		return "", nil, nil
 	}
-	binary, err := a.binary()
+	binary, err := a.binaryLocked()
 	if err != nil {
 		return "", nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	if a.active && slices.Equal(a.appliedPorts, ports) {
+		output, err := a.run(ctx, "", binary, "-a", "list", "table", "inet", Table)
+		if err == nil {
+			handle, values, hasRules := parseTable(output)
+			counters := extractCounters(ports, values)
+			if handle != "" && hasRules && len(counters) == len(ports) {
+				return bootID + ":" + handle, counters, nil
+			}
+		} else if errors.Is(err, os.ErrNotExist) {
+			binary, err = a.binaryLocked()
+			if err != nil {
+				return "", nil, err
+			}
+		}
+		// Self-heal once by reapplying the script and reading the table again.
+		a.appliedPorts = nil
+	}
 	if output, err := a.run(ctx, Script(ports), binary, "-f", "/dev/stdin"); err != nil {
 		return "", nil, fmt.Errorf("apply nftables counters: %w: %s", err, strings.TrimSpace(output))
 	}
 	a.active = len(ports) > 0
 	if len(ports) == 0 {
+		a.appliedPorts = nil
 		return "", nil, nil
 	}
+	a.appliedPorts = ports
 	output, err := a.run(ctx, "", binary, "-a", "list", "table", "inet", Table)
 	if err != nil {
 		return "", nil, fmt.Errorf("read nftables counters: %w: %s", err, strings.TrimSpace(output))
 	}
-	handle, values := parseTable(output)
+	handle, values, _ := parseTable(output)
+	return bootID + ":" + handle, extractCounters(ports, values), nil
+}
+
+func extractCounters(ports []uint16, values map[string]uint64) []model.PortTraffic {
 	counters := make([]model.PortTraffic, 0, len(ports))
 	for _, port := range ports {
 		received, hasReceived := values[counterName("rx", port)]
@@ -85,7 +115,7 @@ func (a *Accounting) Counters(ctx context.Context, bootID string, ports []uint16
 			counters = append(counters, model.PortTraffic{Port: port, RX: received, TX: sent})
 		}
 	}
-	return bootID + ":" + handle, counters, nil
+	return counters
 }
 
 // Script returns the nft commands that create the table when it is missing,
@@ -126,15 +156,45 @@ func counterMap(direction string, ports []uint16) string {
 	return strings.Join(elements, ", ")
 }
 
-// parseTable reads the table handle and the byte count of every named counter
-// from `nft -a list table`.
-func parseTable(output string) (handle string, counters map[string]uint64) {
+// parseTable reads the table handle, the byte count of every named counter,
+// and whether both input and output chains contain their expected tcp and udp
+// counter map rules from `nft -a list table`.
+func parseTable(output string) (handle string, counters map[string]uint64, hasRules bool) {
 	counters = map[string]uint64{}
 	current := ""
-	for _, line := range strings.Split(output, "\n") {
+	currentChain := ""
+	var inputTCP, inputUDP, outputTCP, outputUDP bool
+	for line := range strings.SplitSeq(output, "\n") {
 		line = strings.TrimSpace(line)
+		if line == "}" {
+			current = ""
+			currentChain = ""
+			continue
+		}
 		if match := tableHandle.FindStringSubmatch(line); match != nil {
 			handle = match[1]
+			continue
+		}
+		if match := chainHead.FindStringSubmatch(line); match != nil {
+			currentChain = match[1]
+			current = ""
+			continue
+		}
+		if currentChain != "" {
+			switch currentChain {
+			case "input":
+				if strings.HasPrefix(line, "counter name tcp dport map") {
+					inputTCP = true
+				} else if strings.HasPrefix(line, "counter name udp dport map") {
+					inputUDP = true
+				}
+			case "output":
+				if strings.HasPrefix(line, "counter name tcp sport map") {
+					outputTCP = true
+				} else if strings.HasPrefix(line, "counter name udp sport map") {
+					outputUDP = true
+				}
+			}
 			continue
 		}
 		if match := counterHead.FindStringSubmatch(line); match != nil {
@@ -150,13 +210,24 @@ func parseTable(output string) (handle string, counters map[string]uint64) {
 			current = ""
 		}
 	}
-	return handle, counters
+	return handle, counters, inputTCP && inputUDP && outputTCP && outputUDP
 }
 
 func (a *Accounting) binary() (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.binaryLocked()
+}
+
+func (a *Accounting) binaryLocked() (string, error) {
+	if a.cachedBinary != "" && a.cachedBinaryConfig == a.Binary {
+		return a.cachedBinary, nil
+	}
 	candidates := []string{a.Binary}
 	if a.Binary == "" {
 		if path, err := exec.LookPath("nft"); err == nil {
+			a.cachedBinary = path
+			a.cachedBinaryConfig = a.Binary
 			return path, nil
 		}
 		// systemd services do not always have the sbin directories in PATH.
@@ -164,6 +235,8 @@ func (a *Accounting) binary() (string, error) {
 	}
 	for _, path := range candidates {
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			a.cachedBinary = path
+			a.cachedBinaryConfig = a.Binary
 			return path, nil
 		}
 	}
@@ -171,11 +244,21 @@ func (a *Accounting) binary() (string, error) {
 }
 
 func (a *Accounting) run(ctx context.Context, stdin, name string, args ...string) (string, error) {
+	var (
+		output string
+		err    error
+	)
 	if a.Run != nil {
-		return a.Run(ctx, stdin, name, args...)
+		output, err = a.Run(ctx, stdin, name, args...)
+	} else {
+		command := exec.CommandContext(ctx, name, args...)
+		command.Stdin = strings.NewReader(stdin)
+		raw, runErr := command.CombinedOutput()
+		output, err = string(raw), runErr
 	}
-	command := exec.CommandContext(ctx, name, args...)
-	command.Stdin = strings.NewReader(stdin)
-	output, err := command.CombinedOutput()
-	return string(output), err
+	if errors.Is(err, os.ErrNotExist) {
+		a.cachedBinary = ""
+		a.cachedBinaryConfig = ""
+	}
+	return output, err
 }
