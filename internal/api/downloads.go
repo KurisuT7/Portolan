@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/KurisuT7/Portolan/internal/cores"
 	"github.com/KurisuT7/Portolan/internal/model"
 )
 
@@ -70,9 +72,13 @@ func (s *Server) agentDownload(w http.ResponseWriter, r *http.Request) {
 	if !s.validEnrollmentDownload(w, r, r.PathValue("token")) {
 		return
 	}
+	if s.downloadsDir == "" {
+		writeError(w, http.StatusServiceUnavailable, "panel-hosted installation is not configured")
+		return
+	}
 	name := r.PathValue("name")
-	if name == "" || filepath.Base(name) != name || strings.ContainsAny(name, `\\/`) {
-		writeError(w, http.StatusBadRequest, "invalid download name")
+	if !allowedAgentDownload(name) {
+		writeError(w, http.StatusNotFound, "download is unavailable")
 		return
 	}
 	path := filepath.Join(s.downloadsDir, name)
@@ -85,6 +91,14 @@ func (s *Server) agentDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	http.ServeFile(w, r, path)
+}
+
+func allowedAgentDownload(name string) bool {
+	if name == "install-agent.sh" {
+		return true
+	}
+	arch, ok := strings.CutPrefix(name, "portolan-agent-linux-")
+	return ok && slices.Contains(cores.Arches, arch)
 }
 
 func (s *Server) validEnrollmentDownload(w http.ResponseWriter, r *http.Request, token string) bool {
