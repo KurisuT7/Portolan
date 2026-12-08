@@ -26,7 +26,7 @@ func TestEnrollmentDesiredStateAndJobLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	server, enrollmentToken, err := database.CreateServer(ctx, model.Server{Name: "Edge A", Address: "203.0.113.10"})
 	if err != nil {
@@ -86,7 +86,7 @@ func TestEnrollmentAutoAddressAndForwardProbeOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	server, token, err := database.CreateServer(ctx, model.Server{Name: "Auto address"})
 	if err != nil {
@@ -121,7 +121,7 @@ func TestForwardProbeHistoryAggregatesBucketsAndIgnoresUnsupportedAvailability(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	server, _, err := database.CreateServer(ctx, model.Server{Name: "Probe history"})
 	if err != nil {
@@ -220,7 +220,7 @@ func TestImmediateProbeJobRequiresOnlineEntryAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	server, enrollmentToken, err := database.CreateServer(ctx, model.Server{Name: "Entry"})
 	if err != nil {
@@ -276,7 +276,7 @@ func TestPortUniquenessIsScopedPerServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	serverA, _, _ := database.CreateServer(ctx, model.Server{Name: "A", Address: "a.example"})
 	serverB, _, _ := database.CreateServer(ctx, model.Server{Name: "B", Address: "b.example"})
@@ -302,7 +302,7 @@ func TestAutomaticPortAndCrossEngineConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	server, _, err := database.CreateServer(ctx, model.Server{Name: "Auto", Address: "auto.example"})
 	if err != nil {
@@ -330,7 +330,7 @@ func TestDiscoveredNodesStayReadOnlyAndOutOfDesiredState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	server, _, err := database.CreateServer(ctx, model.Server{Name: "Existing", Address: "existing.example"})
 	if err != nil {
@@ -369,7 +369,7 @@ func TestRotateEnrollmentTokenKeepsServerAndInvalidatesPreviousHint(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	server, oldToken, err := database.CreateServer(ctx, model.Server{Name: "Recover command"})
 	if err != nil {
@@ -393,7 +393,7 @@ func TestServerAddressUpdateRetargetsExistingForwards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	ctx := context.Background()
 	ingress, _, err := database.CreateServer(ctx, model.Server{Name: "edge-jp", Address: "203.0.113.77"})
 	if err != nil {
@@ -467,7 +467,7 @@ func TestMigrationAddsDiscoveryAndAddressColumnsToExistingDatabase(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	rows, err := database.db.Query(`PRAGMA table_info(nodes)`)
 	if err != nil {
 		t.Fatal(err)
@@ -524,14 +524,14 @@ func TestMigrationRepairsLegacyDiscoveredProfiles(t *testing.T) {
 	}
 	server, _, err := database.CreateServer(context.Background(), model.Server{Name: "Legacy profile", Address: "198.51.100.10"})
 	if err != nil {
-		database.Close()
+		_ = database.Close()
 		t.Fatal(err)
 	}
 	_, err = database.db.Exec(`INSERT INTO nodes(id,server_id,name,protocol,listen_port,enabled,managed,source,last_seen_at,profile,sealed_spec,created_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, "node-legacy", server.ID, "Legacy SS", string(model.ProtocolShadowsocks), 23456, true, false,
 		"agent", time.Now().UTC().Format(time.RFC3339Nano), legacyExternalPrefix+"2022-blake3-aes-128-gcm", "sealed", time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
-		database.Close()
+		_ = database.Close()
 		t.Fatal(err)
 	}
 	if err := database.Close(); err != nil {
@@ -542,7 +542,7 @@ func TestMigrationRepairsLegacyDiscoveredProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	var profile string
 	if err := database.db.QueryRow(`SELECT profile FROM nodes WHERE id=?`, "node-legacy").Scan(&profile); err != nil {
 		t.Fatal(err)

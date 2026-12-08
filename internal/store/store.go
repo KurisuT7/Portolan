@@ -107,7 +107,7 @@ func Open(path string, secretVault *vault.Vault) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	store := &Store{db: db, vault: secretVault}
 	if err := store.migrate(context.Background()); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 	return store, nil

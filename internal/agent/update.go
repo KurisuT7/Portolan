@@ -74,7 +74,7 @@ func (c *Client) updateAgent(ctx context.Context, job agentproto.Job) (string, e
 		return result, err
 	}
 	if prepared.staged != "" {
-		defer os.Remove(prepared.staged)
+		defer func() { _ = os.Remove(prepared.staged) }()
 	}
 	if prepared.alreadyCurrent {
 		return result, nil

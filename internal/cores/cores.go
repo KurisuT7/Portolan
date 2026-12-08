@@ -208,8 +208,8 @@ func (c *Client) store(ctx context.Context, core model.Core, version, arch, url,
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temporary.Name())
-	defer temporary.Close()
+	defer func() { _ = os.Remove(temporary.Name()) }()
+	defer func() { _ = temporary.Close() }()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -218,7 +218,7 @@ func (c *Client) store(ctx context.Context, core model.Core, version, arch, url,
 	if err != nil {
 		return fmt.Errorf("下载 %s 失败：%w", path.Base(url), err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("下载 %s 失败：GitHub 返回 %s", path.Base(url), response.Status)
 	}
@@ -252,7 +252,7 @@ func (c *Client) getJSON(ctx context.Context, path string, target any) error {
 	if err != nil {
 		return fmt.Errorf("无法连接 GitHub：%w", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusNotFound {
 		return errors.New("GitHub 上没有这个版本")
 	}
@@ -272,7 +272,7 @@ func ExtractBinary(archive string, core model.Core, destination string) error {
 			return err
 		}
 		if _, err := io.Copy(file, r); err != nil {
-			file.Close()
+			_ = file.Close()
 			return err
 		}
 		if err := file.Close(); err != nil {
@@ -287,7 +287,7 @@ func readBinary(archive, binary string, consume func(io.Reader) error) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	decompressed, err := gzip.NewReader(file)
 	if err != nil {
 		return fmt.Errorf("archive is not gzip: %w", err)
@@ -334,7 +334,7 @@ func fileSHA256(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {
 		return "", err

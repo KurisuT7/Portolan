@@ -168,7 +168,7 @@ func (s *Store) ensureColumn(ctx context.Context, table, column, definition stri
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var cid, notNull, primaryKey int
 		var name, columnType string

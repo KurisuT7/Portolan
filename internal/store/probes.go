@@ -17,7 +17,7 @@ func (s *Store) SaveForwardProbes(ctx context.Context, serverID string, probes [
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	for _, probe := range probes {
 		if err := probe.Validate(); err != nil {
 			return err
@@ -58,7 +58,7 @@ func (s *Store) LatestForwardProbes(ctx context.Context) ([]model.ForwardProbe, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	probes := []model.ForwardProbe{}
 	for rows.Next() {
 		var probe model.ForwardProbe
@@ -98,7 +98,7 @@ func (s *Store) GetForwardProbeHistory(ctx context.Context, forwardID string, fr
 	if err != nil {
 		return ForwardProbeHistory{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type probeBucket struct {
 		attempts    int

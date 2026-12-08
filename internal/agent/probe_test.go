@@ -14,7 +14,7 @@ func TestProbeForwardReportsStableAndUDPUnsupported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	go func() {
 		for {
 			connection, err := listener.Accept()
@@ -41,7 +41,7 @@ func TestProbeForwardSupportsIPv6Target(t *testing.T) {
 	if err != nil {
 		t.Skipf("IPv6 loopback is unavailable: %v", err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	go func() {
 		for {
 			connection, err := listener.Accept()

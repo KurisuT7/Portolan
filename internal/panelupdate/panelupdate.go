@@ -115,7 +115,7 @@ func (r *Releases) fetch(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", errors.New("无法连接 GitHub 检查新版本")
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("检查新版本时 GitHub 返回 %s", response.Status)
 	}
@@ -215,9 +215,9 @@ func (u Updater) Start(version string) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temporary.Name())
+	defer func() { _ = os.Remove(temporary.Name()) }()
 	if _, err := temporary.WriteString(version + "\n"); err != nil {
-		temporary.Close()
+		_ = temporary.Close()
 		return err
 	}
 	if err := temporary.Close(); err != nil {

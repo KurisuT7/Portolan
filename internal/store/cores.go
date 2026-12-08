@@ -25,7 +25,7 @@ func (s *Store) CoreTargets(ctx context.Context) (map[model.Core]model.CoreTarge
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	targets := map[model.Core]model.CoreTarget{}
 	for rows.Next() {
 		var target model.CoreTarget
@@ -77,7 +77,7 @@ func (s *Store) enqueueUpdate(ctx context.Context, serverID, jobType string, pay
 	if err != nil {
 		return JobSummary{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var exists int
 	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM servers WHERE id=?`, serverID).Scan(&exists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -110,7 +110,7 @@ func (s *Store) LatestUpdates(ctx context.Context) ([]JobSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []JobSummary{}
 	for rows.Next() {
 		var item JobSummary

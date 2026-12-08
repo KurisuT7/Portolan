@@ -262,11 +262,11 @@ func parseSnell(path string, data []byte, detectedVersion int) ([]model.Node, er
 		version = configured
 	}
 	if version != 5 && version != 6 {
-		return nil, errors.New("Snell v5/v6 binary version could not be identified")
+		return nil, errors.New("could not identify Snell v5/v6 binary version")
 	}
 	psk := values["psk"]
 	if psk == "" {
-		return nil, errors.New("Snell PSK is missing")
+		return nil, errors.New("missing Snell PSK")
 	}
 	node := model.Node{
 		Name: trimName(fmt.Sprintf("已发现 Snell v%d · %d", version, port)), Protocol: model.ProtocolSnell,
@@ -399,11 +399,11 @@ func parseListenPort(listen string) (uint16, error) {
 	listen = strings.TrimSpace(listen)
 	index := strings.LastIndex(listen, ":")
 	if index < 0 || index == len(listen)-1 {
-		return 0, errors.New("Snell listen address is invalid")
+		return 0, errors.New("invalid Snell listen address")
 	}
 	port, err := strconv.ParseUint(strings.TrimSpace(listen[index+1:]), 10, 16)
 	if err != nil || port == 0 {
-		return 0, errors.New("Snell listen port is invalid")
+		return 0, errors.New("invalid Snell listen port")
 	}
 	return uint16(port), nil
 }

@@ -21,7 +21,7 @@ func TestQueueFailureRollsBackResourceMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	server, token, err := s.CreateServer(ctx, model.Server{Name: "server", Address: "203.0.113.1"})
 	if err != nil {
 		t.Fatal(err)

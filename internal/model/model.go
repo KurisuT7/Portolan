@@ -465,7 +465,7 @@ func (r RealitySpec) Validate() error {
 	}
 	serverName := strings.ToLower(strings.TrimSuffix(r.ServerName, "."))
 	if serverName == "cloudflare.com" || strings.HasSuffix(serverName, ".cloudflare.com") {
-		return errors.New("Cloudflare is not accepted as a default Reality target; choose a TLS 1.3 and H2 site validated from the deployment server")
+		return errors.New("default Reality target must not be Cloudflare; choose a TLS 1.3 and H2 site validated from the deployment server")
 	}
 	if r.HandshakePort == 0 {
 		return errors.New("reality handshake port is required")

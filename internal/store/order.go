@@ -31,7 +31,7 @@ func (s *Store) reorder(ctx context.Context, table string, ids []string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, "SELECT id FROM "+table)
 	if err != nil {
 		return err
@@ -40,16 +40,18 @@ func (s *Store) reorder(ctx context.Context, table string, ids []string) error {
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		existing[id] = false
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
+		_ = rows.Close()
 		return err
 	}
-	rows.Close()
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	stale := fmt.Errorf("%w: 列表已变化，请刷新后重新排序", ErrConflict)
 	if len(ids) != len(existing) {
 		return stale

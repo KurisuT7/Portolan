@@ -38,13 +38,13 @@ func TestNFTAccountingCountsLoopbackTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	port := uint16(listener.Addr().(*net.TCPAddr).Port)
 	udp, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer udp.Close()
+	defer func() { _ = udp.Close() }()
 
 	epoch, counters, err := accounting.Counters(ctx, "boot", []uint16{port})
 	if err != nil {
@@ -61,7 +61,7 @@ func TestNFTAccountingCountsLoopbackTraffic(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer connection.Close()
+		defer func() { _ = connection.Close() }()
 		_, _ = io.CopyN(io.Discard, connection, 200_000)
 		_, _ = connection.Write(make([]byte, 50_000))
 	}()
@@ -75,7 +75,7 @@ func TestNFTAccountingCountsLoopbackTraffic(t *testing.T) {
 	if _, err := io.CopyN(io.Discard, connection, 50_000); err != nil {
 		t.Fatal(err)
 	}
-	connection.Close()
+	_ = connection.Close()
 	sender, err := net.Dial("udp", udp.LocalAddr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestNFTAccountingCountsLoopbackTraffic(t *testing.T) {
 	if _, err := sender.Write(make([]byte, 1_000)); err != nil {
 		t.Fatal(err)
 	}
-	sender.Close()
+	_ = sender.Close()
 	time.Sleep(200 * time.Millisecond)
 
 	again, counters, err := accounting.Counters(ctx, "boot", []uint16{port, 9})

@@ -25,7 +25,7 @@ func forwardTestStore(t *testing.T) (*Store, model.Server, model.Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() { _ = s.Close() })
 	a, _, err := s.CreateServer(context.Background(), model.Server{Name: "Original entry", Address: "203.0.113.1"})
 	if err != nil {
 		t.Fatal(err)

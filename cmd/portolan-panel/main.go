@@ -54,7 +54,7 @@ func main() {
 
 func run() error {
 	flag.Usage = func() {
-		fmt.Fprint(flag.CommandLine.Output(), usage+"\nFlags:\n")
+		_, _ = fmt.Fprint(flag.CommandLine.Output(), usage+"\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	listen := flag.String("listen", valueOr(os.Getenv("PORTOLAN_LISTEN"), "127.0.0.1:8088"), "HTTP listen address")
@@ -82,14 +82,14 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	var regionResolver *geoip.Resolver
 	if geoIPPath := os.Getenv("PORTOLAN_GEOIP_DB"); geoIPPath != "" {
 		regionResolver, err = geoip.Open(geoIPPath)
 		if err != nil {
 			return fmt.Errorf("initialize GeoIP resolver: %w", err)
 		}
-		defer regionResolver.Close()
+		defer func() { _ = regionResolver.Close() }()
 		slog.Info("local GeoIP database enabled", "path", geoIPPath)
 	}
 	var regionLookup func(string) (string, error)

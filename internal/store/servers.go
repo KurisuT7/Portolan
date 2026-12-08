@@ -76,7 +76,7 @@ func (s *Store) Enroll(ctx context.Context, enrollmentToken, observedAddress str
 	if err != nil {
 		return "", "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	hash := tokenHash(enrollmentToken)
 	var expires string
 	err = tx.QueryRowContext(ctx, `SELECT id,enroll_expires_at FROM servers WHERE enroll_token_hash=?`, hash).Scan(&serverID, &expires)
@@ -123,7 +123,7 @@ func (s *Store) UpdateServer(ctx context.Context, serverID, name, address, regio
 	if err != nil {
 		return model.Server{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	current, err := s.getServerFrom(ctx, tx, serverID)
 	if err != nil {
 		return model.Server{}, err
@@ -194,18 +194,18 @@ func (s *Store) UpdateAgentNetwork(ctx context.Context, serverID string, update 
 	update.IPv6Address = model.NormalizeHost(update.IPv6Address)
 	if update.AddressesKnown && update.IPv4Address != "" &&
 		(!model.IsPublicRoutableIP(update.IPv4Address) || net.ParseIP(update.IPv4Address).To4() == nil) {
-		return model.Server{}, errors.New("Agent IPv4 address is not publicly routable")
+		return model.Server{}, errors.New("agent IPv4 address is not publicly routable")
 	}
 	if update.AddressesKnown && update.IPv6Address != "" &&
 		(!model.IsPublicRoutableIP(update.IPv6Address) || net.ParseIP(update.IPv6Address).To4() != nil) {
-		return model.Server{}, errors.New("Agent IPv6 address is not publicly routable")
+		return model.Server{}, errors.New("agent IPv6 address is not publicly routable")
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return model.Server{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	current, err := s.getServerFrom(ctx, tx, serverID)
 	if err != nil {
 		return model.Server{}, err
@@ -262,7 +262,7 @@ func requireMappedListeners(ctx context.Context, tx *sql.Tx, server model.Server
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var unmapped []string
 	for rows.Next() {
 		var name string
@@ -310,13 +310,13 @@ func (s *Store) rerouteForwardsTx(ctx context.Context, tx *sql.Tx, changedServer
 		var nodeID string
 		var host nodeHost
 		if err := nodeRows.Scan(&nodeID, &host.server, &host.port); err != nil {
-			nodeRows.Close()
+			_ = nodeRows.Close()
 			return nil, err
 		}
 		nodeHosts[nodeID] = host
 	}
 	if err := nodeRows.Err(); err != nil {
-		nodeRows.Close()
+		_ = nodeRows.Close()
 		return nil, err
 	}
 	if err := nodeRows.Close(); err != nil {
@@ -338,12 +338,12 @@ func (s *Store) rerouteForwardsTx(ctx context.Context, tx *sql.Tx, changedServer
 		var id string
 		var data []byte
 		if err := forwardRows.Scan(&id, &data); err != nil {
-			forwardRows.Close()
+			_ = forwardRows.Close()
 			return nil, err
 		}
 		var forward model.Forward
 		if err := json.Unmarshal(data, &forward); err != nil {
-			forwardRows.Close()
+			_ = forwardRows.Close()
 			return nil, err
 		}
 		targetServerID, servicePort := forward.TargetServerID, forward.ServicePort()
@@ -379,13 +379,13 @@ func (s *Store) rerouteForwardsTx(ctx context.Context, tx *sql.Tx, changedServer
 		forward.TargetServerID, forward.TargetServerPort = targetServerID, servicePort
 		updated, err := json.Marshal(forward)
 		if err != nil {
-			forwardRows.Close()
+			_ = forwardRows.Close()
 			return nil, err
 		}
 		updates = append(updates, update{id: id, ingress: forward.IngressServerID, data: updated})
 	}
 	if err := forwardRows.Err(); err != nil {
-		forwardRows.Close()
+		_ = forwardRows.Close()
 		return nil, err
 	}
 	if err := forwardRows.Close(); err != nil {
@@ -448,7 +448,7 @@ func (s *Store) DeleteServer(ctx context.Context, serverID string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	dependents, err := forwardNames(ctx, tx, `SELECT name FROM forwards WHERE ingress_server_id<>? AND
 		(json_extract(spec_json,'$.target_server_id')=? OR json_extract(spec_json,'$.target_node_id') IN (SELECT id FROM nodes WHERE server_id=?))
 		ORDER BY name`, serverID, serverID, serverID)
@@ -473,7 +473,7 @@ func forwardNames(ctx context.Context, db queryer, query string, arguments ...an
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var names []string
 	for rows.Next() {
 		var name string
@@ -523,7 +523,7 @@ func (s *Store) listServersFrom(ctx context.Context, db queryer) ([]model.Server
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var servers []model.Server
 	for rows.Next() {
 		server, err := scanServer(rows)

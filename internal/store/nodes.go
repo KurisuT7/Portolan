@@ -64,7 +64,7 @@ func (s *Store) CreateNode(ctx context.Context, node model.Node, profile string)
 	if err != nil {
 		return model.Node{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var usedByForward int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM forwards WHERE ingress_server_id=? AND listen_port=?`, node.ServerID, node.ListenPort).Scan(&usedByForward); err != nil {
 		return model.Node{}, err
@@ -92,7 +92,7 @@ func (s *Store) CreateNodes(ctx context.Context, serverID string, items []NodeCr
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	server, err := s.getServerFrom(ctx, tx, serverID)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -182,7 +182,7 @@ func (s *Store) UpdateNode(ctx context.Context, node model.Node, profile string)
 	if err != nil {
 		return model.Node{}, time.Time{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var serverID, sealed, previousProfile string
 	var managed bool
 	if err := tx.QueryRowContext(ctx, `SELECT server_id,managed,sealed_spec,profile FROM nodes WHERE id=?`, node.ID).
@@ -267,7 +267,7 @@ func (s *Store) ListNodes(ctx context.Context) ([]NodeSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var nodes []NodeSummary
 	for rows.Next() {
 		var node NodeSummary
@@ -309,7 +309,7 @@ func (s *Store) DeleteNode(ctx context.Context, nodeID string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var serverID string
 	var managed bool
 	if err := tx.QueryRowContext(ctx, `SELECT server_id,managed FROM nodes WHERE id=?`, nodeID).Scan(&serverID, &managed); err != nil {
@@ -345,7 +345,7 @@ func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, item
 	if err != nil {
 		return 0, 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	now := time.Now().UTC()
 	for _, item := range items {
 		item.ID = ""
@@ -455,7 +455,7 @@ func (s *Store) repairLegacyDiscoveredProfiles(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	rows, err := tx.QueryContext(ctx, `SELECT id,profile FROM nodes WHERE managed=0`)
 	if err != nil {
@@ -469,7 +469,7 @@ func (s *Store) repairLegacyDiscoveredProfiles(ctx context.Context) error {
 	for rows.Next() {
 		var item repair
 		if err := rows.Scan(&item.id, &item.profile); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		fixed := repairLegacyDiscoveredProfile(item.profile)
@@ -479,7 +479,7 @@ func (s *Store) repairLegacyDiscoveredProfiles(ctx context.Context) error {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
+		_ = rows.Close()
 		return err
 	}
 	if err := rows.Close(); err != nil {

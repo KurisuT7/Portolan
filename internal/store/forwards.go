@@ -18,7 +18,7 @@ func (s *Store) CreateForward(ctx context.Context, forward model.Forward) (model
 	if err != nil {
 		return model.Forward{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if forward.ID == "" {
 		forward.ID, err = randomID("fwd")
 		if err != nil {
@@ -51,7 +51,7 @@ func (s *Store) UpdateForward(ctx context.Context, id string, forward model.Forw
 	if err != nil {
 		return model.Forward{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	previous, err := s.getForwardFrom(ctx, tx, id)
 	if err != nil {
 		return model.Forward{}, err
@@ -208,7 +208,7 @@ func firstMappedPort(ctx context.Context, db queryer, server model.Server, exclu
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	used := map[uint16]bool{}
 	for rows.Next() {
 		var port uint16
@@ -235,7 +235,7 @@ func (s *Store) ListForwards(ctx context.Context) ([]model.Forward, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return readForwards(rows)
 }
 
@@ -244,7 +244,7 @@ func (s *Store) ListForwardsForServer(ctx context.Context, serverID string) ([]m
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return readForwards(rows)
 }
 
@@ -269,7 +269,7 @@ func (s *Store) DeleteForward(ctx context.Context, forwardID string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var serverID string
 	if err := tx.QueryRowContext(ctx, `SELECT ingress_server_id FROM forwards WHERE id=?`, forwardID).Scan(&serverID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

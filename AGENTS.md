@@ -36,8 +36,9 @@ and tests over prose; when they disagree, fix the prose in the same change.
 
 ## Validate the affected path
 
-- Focused Go changes: test the affected packages; run `go vet` and `go test ./cmd/... ./internal/...`
-  for shared interfaces, cross-package changes, or a release candidate. Linux-only apply tests run in CI.
+- Focused Go changes: test the affected packages; run `go vet`, `golangci-lint run ./...`, and
+  `go test ./cmd/... ./internal/...` for shared interfaces, cross-package changes, or a release
+  candidate. Linux-only apply tests run in CI.
 - Browser-independent helpers: run the relevant `node --test` files. Console integration, routing, or
   shared UI changes require `npm run lint`, `npx tsc --noEmit`, and `npm test` (which builds the export).
 - Protocol or config-generation changes: run the integration test with `SING_BOX_BIN` set to a real

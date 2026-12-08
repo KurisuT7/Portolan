@@ -156,7 +156,7 @@ func Enroll(ctx context.Context, panelURL, enrollmentToken string, allowInsecure
 	if err != nil {
 		return Enrollment{}, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusCreated {
 		return Enrollment{}, responseError(response)
 	}
@@ -421,7 +421,7 @@ func (c *Client) handleCoreUpdateJob(ctx context.Context, core model.Core, job a
 		complete(result, err)
 		return err
 	}
-	defer os.Remove(archive)
+	defer func() { _ = os.Remove(archive) }()
 	c.statusMu.Lock()
 	result, jobErr := c.applyCoreUpdate(ctx, core, payload, archive)
 	complete(result, jobErr)
@@ -436,7 +436,7 @@ func (c *Client) handleAgentUpdateJob(ctx context.Context, job agentproto.Job, c
 		return err
 	}
 	if prepared.staged != "" {
-		defer os.Remove(prepared.staged)
+		defer func() { _ = os.Remove(prepared.staged) }()
 	}
 	if prepared.alreadyCurrent {
 		complete(result, nil)
@@ -491,7 +491,7 @@ func (c *Client) reportStatus(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusNoContent {
 		return responseError(response)
 	}
@@ -539,7 +539,7 @@ func (c *Client) reportTraffic(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusNoContent {
 		return responseError(response)
 	}
@@ -598,7 +598,7 @@ func (c *Client) discoverAndReport(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return responseError(response)
 	}
@@ -642,7 +642,7 @@ func (c *Client) listForwards(ctx context.Context) ([]model.Forward, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return nil, responseError(response)
 	}
@@ -685,7 +685,7 @@ func (c *Client) reportProbes(ctx context.Context, results []model.ForwardProbe)
 	if err != nil {
 		return err
 	}
-	defer reportResponse.Body.Close()
+	defer func() { _ = reportResponse.Body.Close() }()
 	if reportResponse.StatusCode != http.StatusNoContent {
 		return responseError(reportResponse)
 	}
@@ -777,7 +777,7 @@ func (c *Client) nextJob(ctx context.Context, longPoll time.Duration) (*agentpro
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusNoContent {
 		return nil, nil
 	}
@@ -822,7 +822,7 @@ func (c *Client) updateCore(ctx context.Context, core model.Core, job agentproto
 	if err != nil {
 		return result, err
 	}
-	defer os.Remove(archive)
+	defer func() { _ = os.Remove(archive) }()
 	return c.applyCoreUpdate(ctx, core, payload, archive)
 }
 
@@ -936,7 +936,7 @@ func (c *Client) downloadToFile(ctx context.Context, path string, maxBytes int64
 	if err != nil {
 		return "", err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return "", responseError(response)
 	}
@@ -949,11 +949,11 @@ func (c *Client) downloadToFile(ctx context.Context, path string, maxBytes int64
 	copyErr := copyMonitoredDownload(dlCtx, cancelCause, io.MultiWriter(file, hash), response.Body, response.ContentLength, maxBytes, deadline, policy)
 	closeErr := file.Close()
 	if err := errors.Join(copyErr, closeErr); err != nil {
-		os.Remove(filePath)
+		_ = os.Remove(filePath)
 		return "", err
 	}
 	if actual := hex.EncodeToString(hash.Sum(nil)); actual != expectedSHA256 {
-		os.Remove(filePath)
+		_ = os.Remove(filePath)
 		return "", fmt.Errorf("%s SHA-256 %s does not match %s", label, actual, expectedSHA256)
 	}
 	return filePath, nil
@@ -1085,7 +1085,7 @@ func (c *Client) completeJob(ctx context.Context, jobID string, success bool, re
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusNoContent {
 		return responseError(response)
 	}

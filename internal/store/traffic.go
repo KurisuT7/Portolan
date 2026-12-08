@@ -95,7 +95,7 @@ func (s *Store) saveTrafficAt(ctx context.Context, serverID string, report model
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	previous, err := trafficCounters(ctx, tx, serverID)
 	if err != nil {
 		return err
@@ -229,7 +229,7 @@ func trafficCounters(ctx context.Context, db queryer, serverID string) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	states := map[string]counterState{}
 	for rows.Next() {
 		var counter, observed string
@@ -251,7 +251,7 @@ func portOwners(ctx context.Context, db queryer, serverID string) (map[uint16]tr
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	owners := map[uint16]trafficRef{}
 	for rows.Next() {
 		var ref trafficRef
@@ -288,7 +288,7 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 		var port uint16
 		var resetDay int
 		if err := rows.Scan(&ref.kind, &ref.id, &serverID, &port, &resetDay); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return TrafficSummary{}, err
 		}
 		entities[ref] = serverID
@@ -329,7 +329,7 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 			var ref trafficRef
 			var received, sent int64
 			if err := rows.Scan(&ref.kind, &ref.id, &received, &sent); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return TrafficSummary{}, err
 			}
 			if serverID, exists := entities[ref]; exists && cycles[serverID].Unix() == start {
@@ -351,7 +351,7 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 		var serverID, counter string
 		var receiveRate, sendRate float64
 		if err := rows.Scan(&serverID, &counter, &receiveRate, &sendRate); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return TrafficSummary{}, err
 		}
 		var ref trafficRef
@@ -379,7 +379,7 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 	for rows.Next() {
 		var serverID, reported, portError string
 		if err := rows.Scan(&serverID, &reported, &portError); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return TrafficSummary{}, err
 		}
 		if _, exists := cycles[serverID]; exists {
@@ -447,7 +447,7 @@ func (s *Store) trafficSeries(ctx context.Context, kind, id string, edges []time
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var hour, received, sent int64
 		if err := rows.Scan(&hour, &received, &sent); err != nil {

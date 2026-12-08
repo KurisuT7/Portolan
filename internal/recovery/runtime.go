@@ -403,7 +403,7 @@ func recoverRelease(entry ServerPlan) ([]RecoveredNode, []model.Forward, error) 
 	}
 	realmDir := filepath.Join(release, "realm")
 	if err := requireDirectory(realmDir); err != nil {
-		return nil, nil, fmt.Errorf("Realm fragments: %w", err)
+		return nil, nil, fmt.Errorf("realm fragments: %w", err)
 	}
 	realmEntries, err := os.ReadDir(realmDir)
 	if err != nil {
@@ -417,7 +417,7 @@ func recoverRelease(entry ServerPlan) ([]RecoveredNode, []model.Forward, error) 
 		id := strings.TrimSuffix(file.Name(), ".toml")
 		metadata, ok := entry.Forwards[id]
 		if !ok {
-			return nil, nil, fmt.Errorf("Realm forward %s is missing explicit recovery metadata", id)
+			return nil, nil, fmt.Errorf("realm forward %s is missing explicit recovery metadata", id)
 		}
 		forward, err := parseRealmForward(filepath.Join(realmDir, file.Name()), id, entry.Server.ID, metadata)
 		if err != nil {
@@ -588,27 +588,27 @@ func parseRealmForward(path, id, serverID string, metadata ForwardMetadata) (mod
 		}
 		parts := strings.SplitN(line, "=", 2)
 		if len(parts) != 2 {
-			return model.Forward{}, fmt.Errorf("Realm forward %s has an unsupported line", id)
+			return model.Forward{}, fmt.Errorf("realm forward %s has an unsupported line", id)
 		}
 		key := strings.TrimSpace(parts[0])
 		if _, duplicate := values[key]; duplicate {
-			return model.Forward{}, fmt.Errorf("Realm forward %s repeats %s", id, key)
+			return model.Forward{}, fmt.Errorf("realm forward %s repeats %s", id, key)
 		}
 		values[key] = strings.TrimSpace(parts[1])
 	}
 	required := []string{"level", "no_tcp", "use_udp", "ipv6_only", "listen", "remote"}
 	for _, key := range required {
 		if _, ok := values[key]; !ok {
-			return model.Forward{}, fmt.Errorf("Realm forward %s is missing %s", id, key)
+			return model.Forward{}, fmt.Errorf("realm forward %s is missing %s", id, key)
 		}
 	}
 	for key := range values {
 		if !slices.Contains(required, key) {
-			return model.Forward{}, fmt.Errorf("Realm forward %s contains unknown field %s", id, key)
+			return model.Forward{}, fmt.Errorf("realm forward %s contains unknown field %s", id, key)
 		}
 	}
 	if values["level"] != `"warn"` || values["ipv6_only"] != "false" {
-		return model.Forward{}, fmt.Errorf("Realm forward %s has unsupported log or IPv6-only settings", id)
+		return model.Forward{}, fmt.Errorf("realm forward %s has unsupported log or IPv6-only settings", id)
 	}
 	noTCP, err := strconv.ParseBool(values["no_tcp"])
 	if err != nil {
@@ -628,11 +628,11 @@ func parseRealmForward(path, id, serverID string, metadata ForwardMetadata) (mod
 	}
 	listenHost, listenPortText, err := net.SplitHostPort(listen)
 	if err != nil || listenHost != "::" {
-		return model.Forward{}, fmt.Errorf("Realm forward %s listener is invalid", id)
+		return model.Forward{}, fmt.Errorf("realm forward %s listener is invalid", id)
 	}
 	remoteHost, remotePortText, err := net.SplitHostPort(remote)
 	if err != nil {
-		return model.Forward{}, fmt.Errorf("Realm forward %s target is invalid", id)
+		return model.Forward{}, fmt.Errorf("realm forward %s target is invalid", id)
 	}
 	listenPort, err := parsePort(listenPortText)
 	if err != nil {

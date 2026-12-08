@@ -153,7 +153,7 @@ func TestAuthenticatedAgentReportsRefreshOnlineStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rawDB.Close()
+	defer func() { _ = rawDB.Close() }()
 
 	expireHeartbeat := func() time.Time {
 		stale := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)

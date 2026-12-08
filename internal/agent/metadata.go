@@ -196,7 +196,7 @@ func (d *metadataDetector) do(ctx context.Context, method, path string, headers 
 		}
 		return 0, nil, "", errMetadataUnreachable
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	payload, err := io.ReadAll(io.LimitReader(response.Body, metadataMaxBodyBytes))
 	if err != nil {
 		return 0, nil, "", err

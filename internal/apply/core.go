@@ -34,7 +34,7 @@ func UpdateCore(ctx context.Context, core model.Core, archive string, options Op
 		binary = options.RealmBinary
 	}
 	staged := filepath.Join(filepath.Dir(binary), "."+filepath.Base(binary)+".new")
-	defer os.Remove(staged)
+	defer func() { _ = os.Remove(staged) }()
 	if err := cores.ExtractBinary(archive, core, staged); err != nil {
 		return errors.Join(ErrCoreArchive, err)
 	}

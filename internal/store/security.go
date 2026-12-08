@@ -74,7 +74,7 @@ func DisableAdminTOTPAt(ctx context.Context, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 	result, err := database.db.ExecContext(ctx, `DELETE FROM admin_totp`)
 	if err != nil {
 		return false, err

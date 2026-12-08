@@ -21,7 +21,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]JobSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []JobSummary{}
 	for rows.Next() {
 		var item JobSummary
@@ -50,7 +50,7 @@ func (s *Store) LatestSyncs(ctx context.Context) ([]JobSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []JobSummary{}
 	for rows.Next() {
 		var item JobSummary
@@ -82,7 +82,7 @@ func (s *Store) EnqueueSync(ctx context.Context, serverID string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	return s.commitSync(ctx, tx, serverID)
 }
 
@@ -185,7 +185,7 @@ func (s *Store) NextJob(ctx context.Context, serverID string) (*agentproto.Job, 
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var job agentproto.Job
 	var sealed, created string
 	err = tx.QueryRowContext(ctx, `SELECT id,type,sealed_payload,created_at FROM jobs WHERE server_id=? AND state='pending' ORDER BY created_at LIMIT 1`, serverID).
@@ -249,12 +249,12 @@ func (s *Store) desiredStateFrom(ctx context.Context, db queryer, serverID strin
 	for rows.Next() {
 		var id, sealed string
 		if err := rows.Scan(&id, &sealed); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return payload, err
 		}
 		node, err := s.openNode(id, sealed)
 		if err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return payload, err
 		}
 		payload.Nodes = append(payload.Nodes, node)
@@ -266,7 +266,7 @@ func (s *Store) desiredStateFrom(ctx context.Context, db queryer, serverID strin
 	if err != nil {
 		return payload, err
 	}
-	defer forwardRows.Close()
+	defer func() { _ = forwardRows.Close() }()
 	for forwardRows.Next() {
 		var data []byte
 		if err := forwardRows.Scan(&data); err != nil {

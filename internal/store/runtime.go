@@ -31,7 +31,7 @@ func (s *Store) SaveRuntimeStatus(ctx context.Context, serverID string, status m
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	now := time.Now().UTC()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_runtime(server_id,applied_revision,agent_version,sing_box_version,realm_version,units_json,reported_at)
 		VALUES(?,?,?,?,?,?,?) ON CONFLICT(server_id) DO UPDATE SET applied_revision=excluded.applied_revision,
