@@ -16,7 +16,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]JobSummary, error) {
 	if limit < 1 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,server_id,type,state,result,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id,server_id,type,state,result,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')
 	  FROM jobs ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -41,7 +41,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]JobSummary, error) {
 // latest configuration result even when newer probe jobs fill that log, and
 // how that snapshot compares with the release the Agent reports as active.
 func (s *Store) LatestSyncs(ctx context.Context) ([]JobSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT j.id,j.server_id,j.type,j.state,j.result,j.created_at,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT j.id,j.server_id,j.type,j.state,j.result,j.created_at,
 		COALESCE(j.started_at,''),COALESCE(j.finished_at,''),j.revision,r.applied_revision FROM jobs j
 		LEFT JOIN agent_runtime r ON r.server_id=j.server_id
 		WHERE j.type='sync' AND j.id=(SELECT id FROM jobs
@@ -166,7 +166,7 @@ func (s *Store) EnqueueForwardProbe(ctx context.Context, forwardID string) (JobS
 func (s *Store) GetJobSummary(ctx context.Context, jobID string) (JobSummary, error) {
 	var item JobSummary
 	var created, started, finished string
-	err := s.db.QueryRowContext(ctx, `SELECT id,server_id,type,state,result,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')
+	err := s.readDB.QueryRowContext(ctx, `SELECT id,server_id,type,state,result,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')
 	  FROM jobs WHERE id=?`, jobID).Scan(&item.ID, &item.ServerID, &item.Type, &item.State, &item.Result, &created, &started, &finished)
 	if errors.Is(err, sql.ErrNoRows) {
 		return JobSummary{}, ErrNotFound
@@ -237,7 +237,7 @@ func (s *Store) CompleteJob(ctx context.Context, serverID, jobID string, success
 }
 
 func (s *Store) desiredState(ctx context.Context, serverID string) (agentproto.SyncPayload, error) {
-	return s.desiredStateFrom(ctx, s.db, serverID)
+	return s.desiredStateFrom(ctx, s.readDB, serverID)
 }
 
 func (s *Store) desiredStateFrom(ctx context.Context, db queryer, serverID string) (agentproto.SyncPayload, error) {

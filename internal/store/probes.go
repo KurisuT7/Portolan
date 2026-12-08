@@ -50,7 +50,7 @@ func (s *Store) SaveForwardProbes(ctx context.Context, serverID string, probes [
 }
 
 func (s *Store) LatestForwardProbes(ctx context.Context) ([]model.ForwardProbe, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.forward_id,p.server_id,p.checked_at,p.attempts,p.successes,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT p.forward_id,p.server_id,p.checked_at,p.attempts,p.successes,
 	  p.latency_ms,p.jitter_ms,p.loss_percent,p.status,p.last_error
 	  FROM forwards f JOIN forward_probes p ON p.id=(SELECT latest.id FROM forward_probes latest
 	  WHERE latest.forward_id=f.id ORDER BY latest.checked_at DESC,latest.id DESC LIMIT 1)
@@ -85,13 +85,13 @@ func (s *Store) GetForwardProbeHistory(ctx context.Context, forwardID string, fr
 		return ForwardProbeHistory{}, errors.New("forward probe history range contains too many buckets")
 	}
 	var exists int
-	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM forwards WHERE id=?`, forwardID).Scan(&exists); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, `SELECT 1 FROM forwards WHERE id=?`, forwardID).Scan(&exists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ForwardProbeHistory{}, ErrNotFound
 		}
 		return ForwardProbeHistory{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT checked_at,attempts,successes,latency_ms,jitter_ms,status
+	rows, err := s.readDB.QueryContext(ctx, `SELECT checked_at,attempts,successes,latency_ms,jitter_ms,status
 	  FROM forward_probes WHERE forward_id=? AND checked_at>=? AND checked_at<?
 	  ORDER BY checked_at`,
 		forwardID, from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano))

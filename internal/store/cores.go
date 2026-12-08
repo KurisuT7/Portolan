@@ -21,7 +21,7 @@ func (s *Store) SetCoreTarget(ctx context.Context, target model.CoreTarget) erro
 }
 
 func (s *Store) CoreTargets(ctx context.Context) (map[model.Core]model.CoreTarget, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT core,version,sha256_amd64,sha256_arm64,updated_at FROM core_targets`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT core,version,sha256_amd64,sha256_arm64,updated_at FROM core_targets`)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func (s *Store) enqueueUpdate(ctx context.Context, serverID, jobType string, pay
 // LatestUpdates returns each server's most recent update job per core and
 // for the Agent itself.
 func (s *Store) LatestUpdates(ctx context.Context) ([]JobSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT j.id,j.server_id,j.type,j.state,j.result,j.created_at,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT j.id,j.server_id,j.type,j.state,j.result,j.created_at,
 		COALESCE(j.started_at,''),COALESCE(j.finished_at,'') FROM jobs j
 		WHERE j.type IN (?,?,?) AND j.id=(SELECT id FROM jobs
 		WHERE server_id=j.server_id AND type=j.type ORDER BY created_at DESC,id DESC LIMIT 1)

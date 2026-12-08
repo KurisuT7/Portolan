@@ -262,7 +262,7 @@ func (s *Store) UpdateNode(ctx context.Context, node model.Node, profile string)
 }
 
 func (s *Store) ListNodes(ctx context.Context) ([]NodeSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,server_id,name,protocol,listen_port,enabled,managed,source,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id,server_id,name,protocol,listen_port,enabled,managed,source,
 		COALESCE(last_seen_at,''),profile,created_at FROM nodes ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -287,7 +287,7 @@ func (s *Store) ListNodes(ctx context.Context) ([]NodeSummary, error) {
 func (s *Store) GetNode(ctx context.Context, nodeID string) (model.Node, error) {
 	var sealed, source, lastSeen string
 	var managed bool
-	if err := s.db.QueryRowContext(ctx, `SELECT sealed_spec,managed,source,COALESCE(last_seen_at,'') FROM nodes WHERE id=?`, nodeID).
+	if err := s.readDB.QueryRowContext(ctx, `SELECT sealed_spec,managed,source,COALESCE(last_seen_at,'') FROM nodes WHERE id=?`, nodeID).
 		Scan(&sealed, &managed, &source, &lastSeen); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.Node{}, ErrNotFound

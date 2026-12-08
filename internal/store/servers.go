@@ -487,13 +487,13 @@ func forwardNames(ctx context.Context, db queryer, query string, arguments ...an
 
 func (s *Store) AuthenticateAgent(ctx context.Context, serverID, token string) (bool, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM servers WHERE id=? AND agent_token_hash=?`, serverID, tokenHash(token)).Scan(&count)
+	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM servers WHERE id=? AND agent_token_hash=?`, serverID, tokenHash(token)).Scan(&count)
 	return count == 1, err
 }
 
 func (s *Store) EnrollmentTokenValid(ctx context.Context, token string) (bool, error) {
 	var expires string
-	err := s.db.QueryRowContext(ctx, `SELECT enroll_expires_at FROM servers WHERE enroll_token_hash=?`, tokenHash(token)).Scan(&expires)
+	err := s.readDB.QueryRowContext(ctx, `SELECT enroll_expires_at FROM servers WHERE enroll_token_hash=?`, tokenHash(token)).Scan(&expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -510,7 +510,7 @@ func (s *Store) TouchAgent(ctx context.Context, serverID string) error {
 }
 
 func (s *Store) ListServers(ctx context.Context) ([]model.Server, error) {
-	return s.listServersFrom(ctx, s.db)
+	return s.listServersFrom(ctx, s.readDB)
 }
 
 const serverQuery = `SELECT s.id,s.name,s.address,s.ipv4_address,s.ipv6_address,s.egress_ipv4,s.egress_ipv6,
@@ -536,7 +536,7 @@ func (s *Store) listServersFrom(ctx context.Context, db queryer) ([]model.Server
 }
 
 func (s *Store) GetServer(ctx context.Context, serverID string) (model.Server, error) {
-	return s.getServerFrom(ctx, s.db, serverID)
+	return s.getServerFrom(ctx, s.readDB, serverID)
 }
 
 func (s *Store) getServerFrom(ctx context.Context, db queryer, serverID string) (model.Server, error) {

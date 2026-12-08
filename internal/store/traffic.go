@@ -276,7 +276,7 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 	cycles := map[string]time.Time{}
 	entities := map[trafficRef]string{}
 	ports := map[string]map[uint16]trafficRef{}
-	rows, err := s.db.QueryContext(ctx, `SELECT 'server',id,id,0,traffic_reset_day FROM servers
+	rows, err := s.readDB.QueryContext(ctx, `SELECT 'server',id,id,0,traffic_reset_day FROM servers
 		UNION ALL SELECT 'node',id,server_id,listen_port,0 FROM nodes
 		UNION ALL SELECT 'forward',id,ingress_server_id,listen_port,0 FROM forwards`)
 	if err != nil {
@@ -320,7 +320,7 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 		starts[start.Unix()] = true
 	}
 	for start := range starts {
-		rows, err := s.db.QueryContext(ctx, `SELECT r.kind,r.ref_id,SUM(h.rx),SUM(h.tx) FROM traffic_refs r CROSS JOIN traffic_hourly h
+		rows, err := s.readDB.QueryContext(ctx, `SELECT r.kind,r.ref_id,SUM(h.rx),SUM(h.tx) FROM traffic_refs r CROSS JOIN traffic_hourly h
 			WHERE h.ref=r.id AND h.hour>=? GROUP BY r.id`, start)
 		if err != nil {
 			return TrafficSummary{}, err
@@ -342,7 +342,7 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 		}
 	}
 
-	rows, err = s.db.QueryContext(ctx, `SELECT server_id,counter,rx_rate,tx_rate FROM traffic_counters WHERE observed_at>=?`,
+	rows, err = s.readDB.QueryContext(ctx, `SELECT server_id,counter,rx_rate,tx_rate FROM traffic_counters WHERE observed_at>=?`,
 		now.Add(-trafficRateWindow).UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return TrafficSummary{}, err
@@ -372,7 +372,7 @@ func (s *Store) trafficSummaryAt(ctx context.Context, now time.Time) (TrafficSum
 		return TrafficSummary{}, err
 	}
 
-	rows, err = s.db.QueryContext(ctx, `SELECT server_id,reported_at,port_error FROM traffic_reports`)
+	rows, err = s.readDB.QueryContext(ctx, `SELECT server_id,reported_at,port_error FROM traffic_reports`)
 	if err != nil {
 		return TrafficSummary{}, err
 	}
@@ -418,7 +418,7 @@ func (s *Store) trafficHistoryAt(ctx context.Context, kind, id, span string, now
 		return nil, fmt.Errorf("%w: unknown traffic kind %q", ErrInvalidInput, kind)
 	}
 	var resetDay int
-	if err := s.db.QueryRowContext(ctx, query, id).Scan(&resetDay); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, query, id).Scan(&resetDay); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -442,7 +442,7 @@ func (s *Store) trafficSeries(ctx context.Context, kind, id string, edges []time
 			points[index] = TrafficPoint{Start: edge.UTC(), End: edges[index+1].UTC()}
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT h.hour,h.rx,h.tx FROM traffic_refs r JOIN traffic_hourly h ON h.ref=r.id
+	rows, err := s.readDB.QueryContext(ctx, `SELECT h.hour,h.rx,h.tx FROM traffic_refs r JOIN traffic_hourly h ON h.ref=r.id
 		WHERE r.kind=? AND r.ref_id=? AND h.hour>=? AND h.hour<?`, kind, id, starts[0], starts[len(starts)-1])
 	if err != nil {
 		return nil, err
