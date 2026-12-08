@@ -348,7 +348,7 @@ func TestDiscoveredNodesStayReadOnlyAndOutOfDesiredState(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].Managed || items[0].Source == "" {
 		t.Fatalf("unexpected discovered summary: %#v err=%v", items, err)
 	}
-	payload, err := database.desiredState(ctx, server.ID)
+	payload, err := database.desiredStateFrom(ctx, database.db, server.ID)
 	if err != nil || len(payload.Nodes) != 0 {
 		t.Fatalf("external node leaked into desired state: %#v err=%v", payload.Nodes, err)
 	}

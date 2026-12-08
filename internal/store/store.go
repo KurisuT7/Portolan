@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -147,8 +146,4 @@ func contains(value, needle string) bool {
 		}
 	}
 	return false
-}
-
-func (s NodeSummary) String() string {
-	return fmt.Sprintf("%s/%s:%d", s.ServerID, s.Protocol, s.ListenPort)
 }

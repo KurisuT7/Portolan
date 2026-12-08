@@ -236,10 +236,6 @@ func (s *Store) CompleteJob(ctx context.Context, serverID, jobID string, success
 	return nil
 }
 
-func (s *Store) desiredState(ctx context.Context, serverID string) (agentproto.SyncPayload, error) {
-	return s.desiredStateFrom(ctx, s.db, serverID)
-}
-
 func (s *Store) desiredStateFrom(ctx context.Context, db queryer, serverID string) (agentproto.SyncPayload, error) {
 	payload := agentproto.SyncPayload{Revision: time.Now().UTC().UnixNano(), Nodes: []model.Node{}, Forwards: []model.Forward{}}
 	rows, err := db.QueryContext(ctx, `SELECT id,sealed_spec FROM nodes WHERE server_id=? AND managed=1 ORDER BY id`, serverID)
