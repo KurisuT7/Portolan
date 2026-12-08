@@ -16,6 +16,25 @@ test("moving within a filtered list keeps hidden items in their slots", () => {
   assert.deepEqual(moveWithin(order, ["a", "b", "c"], "a", "b"), ["b", "x", "a", "y", "c"]);
 });
 
+test("adjacent one-step moves swap neighbors at list boundaries", () => {
+  assert.deepEqual(moveWithin(["a", "b"], ["a", "b"], "a", "b"), ["b", "a"]);
+  assert.deepEqual(moveWithin(["a", "b"], ["a", "b"], "b", "a"), ["b", "a"]);
+  const order = ["a", "b", "c", "d"];
+  assert.deepEqual(moveWithin(order, order, "a", "b"), ["b", "a", "c", "d"]);
+  assert.deepEqual(moveWithin(order, order, "b", "a"), ["b", "a", "c", "d"]);
+  assert.deepEqual(moveWithin(order, order, "c", "d"), ["a", "b", "d", "c"]);
+  assert.deepEqual(moveWithin(order, order, "d", "c"), ["a", "b", "d", "c"]);
+});
+
+test("adjacent one-step moves within filtered lists keep hidden items fixed", () => {
+  const order = ["srv-1", "hidden-1", "srv-2", "hidden-2", "srv-3"];
+  const visible = ["srv-1", "srv-2", "srv-3"];
+  const step1 = moveWithin(order, visible, "srv-2", "srv-1");
+  assert.deepEqual(step1, ["srv-2", "hidden-1", "srv-1", "hidden-2", "srv-3"]);
+  const step2 = moveWithin(step1, ["srv-2", "srv-1", "srv-3"], "srv-1", "srv-3");
+  assert.deepEqual(step2, ["srv-2", "hidden-1", "srv-3", "hidden-2", "srv-1"]);
+});
+
 test("a saved order applies to items read before it was stored", () => {
   const items = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "new" }];
   assert.deepEqual(applyOrder(items, ["c", "a", "b"]).map((item) => item.id), ["c", "a", "b", "new"]);
