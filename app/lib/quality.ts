@@ -1,8 +1,8 @@
 import type { ApiForward, ApiForwardProbe, ApiForwardProbeHistoryPoint } from "./api";
 
-export const QUALITY_LATENCY_THRESHOLD_MS = 500;
-export const QUALITY_JITTER_THRESHOLD_MS = 30;
-export const PROBE_FRESHNESS_WINDOW_MS = 2 * 60 * 1000;
+const QUALITY_LATENCY_THRESHOLD_MS = 500;
+const QUALITY_JITTER_THRESHOLD_MS = 30;
+const PROBE_FRESHNESS_WINDOW_MS = 2 * 60 * 1000;
 
 type QualityReason = NonNullable<ApiForwardProbeHistoryPoint["reasons"]>[number] | "quality_variation";
 

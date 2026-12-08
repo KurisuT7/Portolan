@@ -6,7 +6,7 @@ export type IngressAddressSource = {
   ipv6?: string;
 };
 
-export function normalizeHost(value: string | undefined) {
+function normalizeHost(value: string | undefined) {
   return (value || "").trim().replace(/^\[|\]$/g, "");
 }
 

@@ -72,7 +72,7 @@ export function targetsServer(forward: ApiForward, serverId: string, index: Flee
   return (node?.server_id || forward.target_server_id) === serverId;
 }
 
-export type Attention = { key: string; tone: StatusTone; title: string; detail: string; route: Route };
+type Attention = { key: string; tone: StatusTone; title: string; detail: string; route: Route };
 
 const sentence = (text: string) => text.replace(/。$/, "");
 

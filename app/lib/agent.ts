@@ -1,8 +1,8 @@
 import type { ApiJob, ApiServer } from "./api";
 
-export const agentUpdateJob = "update-agent";
+const agentUpdateJob = "update-agent";
 // First Agent release that installs updates sent by the panel; matches agentSelfUpdateSince in internal/api.
-export const agentSelfUpdateSince = "v0.2.0";
+const agentSelfUpdateSince = "v0.2.0";
 
 const release = (version: string | undefined) => /^v(\d+)\.(\d+)\.(\d+)/.exec(version ?? "")?.slice(1).map(Number);
 

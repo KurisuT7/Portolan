@@ -34,7 +34,7 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-export function setThemePreference(preference: ThemePreference) {
+function setThemePreference(preference: ThemePreference) {
   try {
     if (preference === "system") localStorage.removeItem(themeStorageKey);
     else localStorage.setItem(themeStorageKey, preference);
@@ -45,7 +45,7 @@ export function setThemePreference(preference: ThemePreference) {
   listeners.forEach((listener) => listener());
 }
 
-export function useThemePreference() {
+function useThemePreference() {
   return useSyncExternalStore(subscribe, readPreference, () => "system" as ThemePreference);
 }
 

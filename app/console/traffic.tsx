@@ -128,7 +128,7 @@ const height = 210;
 const pad = { top: 14, right: 8, bottom: 28, left: 58 };
 const plotHeight = height - pad.top - pad.bottom;
 
-export function TrafficChart({ points, range, selected, onSelect }: {
+function TrafficChart({ points, range, selected, onSelect }: {
   points: ApiTrafficPoint[];
   range: TrafficRange;
   selected: number | null;
