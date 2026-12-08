@@ -1,4 +1,4 @@
-import type { ApiCores, ApiForward, ApiForwardProbe, ApiJob, ApiNode, ApiServer, ApiTraffic } from "./api";
+import type { ApiCores, ApiForward, ApiForwardProbe, ApiJob, ApiNode, ApiServer, ApiTraffic, ApiUnit } from "./api";
 import { agentUpdateState } from "./agent.ts";
 import { coreLabels, coreNames, serverCoreState } from "./cores.ts";
 import { formatEndpoint } from "./endpoints.ts";
@@ -34,12 +34,26 @@ function groupBy<T>(items: T[], key: (item: T) => string) {
 export function buildIndex(fleet: Fleet) {
   const config = new Map<string, ApiJob>();
   for (const job of fleet.config) if (!config.has(job.server_id)) config.set(job.server_id, job);
+  const updateJobs = new Map<string, ApiJob>();
+  for (const job of fleet.cores.jobs) {
+    const key = `${job.type}:${job.server_id}`;
+    if (!updateJobs.has(key)) updateJobs.set(key, job);
+  }
+  const unitsByServer = new Map<string, Map<string, ApiUnit>>();
+  for (const server of fleet.servers) {
+    if (!server.runtime) continue;
+    const units = new Map<string, ApiUnit>();
+    for (const unit of server.runtime.units) if (!units.has(unit.name)) units.set(unit.name, unit);
+    unitsByServer.set(server.id, units);
+  }
   return {
     servers: new Map(fleet.servers.map((server) => [server.id, server])),
     nodes: new Map(fleet.nodes.map((node) => [node.id, node])),
     forwards: new Map(fleet.forwards.map((forward) => [forward.id, forward])),
     probes: new Map(fleet.probes.map((probe) => [probe.forward_id, probe])),
     config,
+    updateJobs,
+    unitsByServer,
     nodesByServer: groupBy(fleet.nodes, (node) => node.server_id),
     forwardsByIngress: groupBy(fleet.forwards, (forward) => forward.ingress_server_id),
     traffic: indexTraffic(fleet.traffic),
@@ -62,7 +76,9 @@ export function forwardTarget(forward: ApiForward, index: FleetIndex) {
 // forwarding process is not running is down whatever the probe reports.
 export function routeState(forward: ApiForward, index: FleetIndex, unavailable: boolean, now: number) {
   const probe = probeState(forward, index.probes.get(forward.id), unavailable, now);
-  const engine = forward.enabled ? unitState(index.servers.get(forward.ingress_server_id), forwardUnit(forward), now) : null;
+  const engine = forward.enabled
+    ? unitState(index.servers.get(forward.ingress_server_id), forwardUnit(forward), now, index.unitsByServer.get(forward.ingress_server_id))
+    : null;
   const stopped = !!engine && !engine.running;
   return { probe, stopped, engineDetail: engine?.detail ?? "", tone: stopped ? ("bad" as StatusTone) : probe.tone };
 }
@@ -92,13 +108,13 @@ export function attentionItems(fleet: Fleet, index: FleetIndex, unavailable: Par
       }
       if (!unavailable.cores) {
         for (const core of coreNames) {
-          const state = serverCoreState(server, core, fleet.cores);
+          const state = serverCoreState(server, core, fleet.cores, index.updateJobs);
           if (state.kind !== "failed") continue;
           // A failed rollback may leave the core stopped; otherwise the previous version still runs.
           const tone = state.detail.includes("换回原版本时也出错") ? "bad" : "warn";
           items.push({ key: `core:${server.id}:${core}`, tone, title: server.name, detail: `${coreLabels[core]} 更新到 ${state.target} 失败 · ${sentence(state.detail)}`, route });
         }
-        const agent = agentUpdateState(server, agentVersion, fleet.cores.jobs);
+        const agent = agentUpdateState(server, agentVersion, index.updateJobs);
         if (agent.kind === "failed") items.push({ key: `agent-update:${server.id}`, tone: "warn", title: server.name, detail: `Agent 更新到 ${agent.target} 失败 · ${sentence(agent.detail)}`, route });
       }
       if (unavailable.config) continue;

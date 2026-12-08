@@ -30,8 +30,10 @@ function failureDetail(job: ApiJob) {
 }
 
 // installable is the Agent release the panel serves; jobs are the latest update jobs per server and type.
-export function agentUpdateState(server: ApiServer, installable: string, jobs: ApiJob[]): AgentUpdateState {
-  const job = jobs.find((item) => item.server_id === server.id && item.type === agentUpdateJob);
+export function agentUpdateState(server: ApiServer, installable: string, jobs: ApiJob[] | ReadonlyMap<string, ApiJob>): AgentUpdateState {
+  const job = Array.isArray(jobs)
+    ? jobs.find((item) => item.server_id === server.id && item.type === agentUpdateJob)
+    : jobs.get(`${agentUpdateJob}:${server.id}`);
   if (job && (job.state === "pending" || job.state === "running")) return { kind: "updating", pending: job.state === "pending" };
   const reported = server.runtime?.agent_version;
   if (!olderRelease(reported, installable)) return { kind: "current" };
@@ -40,8 +42,19 @@ export function agentUpdateState(server: ApiServer, installable: string, jobs: A
   return { kind: "outdated", target: installable };
 }
 
-export function agentUpdateSummary(servers: ApiServer[], installable: string, jobs: ApiJob[]) {
-  const states = servers.filter((server) => server.agent_status !== "pending").map((server) => agentUpdateState(server, installable, jobs));
+export function agentUpdateSummary(servers: ApiServer[], installable: string, jobs: ApiJob[] | ReadonlyMap<string, ApiJob>) {
+  let indexed: ReadonlyMap<string, ApiJob>;
+  if (Array.isArray(jobs)) {
+    const map = new Map<string, ApiJob>();
+    for (const job of jobs) {
+      const key = `${job.type}:${job.server_id}`;
+      if (!map.has(key)) map.set(key, job);
+    }
+    indexed = map;
+  } else {
+    indexed = jobs;
+  }
+  const states = servers.filter((server) => server.agent_status !== "pending").map((server) => agentUpdateState(server, installable, indexed));
   const count = (...kinds: AgentUpdateState["kind"][]) => states.filter((state) => kinds.includes(state.kind)).length;
   return { updatable: count("outdated", "failed"), reinstall: count("reinstall"), updating: count("updating") };
 }

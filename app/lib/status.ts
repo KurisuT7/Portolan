@@ -19,10 +19,10 @@ export function realmForwardId(unit: string) {
   return unit.startsWith(realmPrefix) ? unit.slice(realmPrefix.length, -".service".length) : "";
 }
 
-const running = (unit: ApiUnit) => unit.active_state === "active" && unit.sub_state === "running";
+export const isUnitRunning = (unit: ApiUnit) => unit.active_state === "active" && unit.sub_state === "running";
 
 export function unitDetail(unit: ApiUnit) {
-  if (running(unit)) return "运行中";
+  if (isUnitRunning(unit)) return "运行中";
   if (unit.sub_state === "auto-restart") return "反复重启";
   if (unit.active_state === "failed") return "启动失败";
   if (unit.active_state === "inactive") return "已停止";
@@ -34,13 +34,14 @@ function reportedUnits(server: ApiServer | undefined, now: number) {
   return server?.runtime && serverState(server, now).label === "在线" ? server.runtime.units : null;
 }
 
-export function unitState(server: ApiServer | undefined, unit: string, now = Date.now()) {
-  const reported = reportedUnits(server, now)?.find((item) => item.name === unit);
-  return reported ? { running: running(reported), detail: unitDetail(reported) } : null;
+export function unitState(server: ApiServer | undefined, unit: string, now = Date.now(), unitsByName?: ReadonlyMap<string, ApiUnit>) {
+  const units = reportedUnits(server, now);
+  const reported = units ? (unitsByName ? unitsByName.get(unit) : units.find((item) => item.name === unit)) : undefined;
+  return reported ? { running: isUnitRunning(reported), detail: unitDetail(reported) } : null;
 }
 
 export function stoppedUnits(server: ApiServer, now = Date.now()) {
-  return (reportedUnits(server, now) ?? []).filter((unit) => !running(unit));
+  return (reportedUnits(server, now) ?? []).filter((unit) => !isUnitRunning(unit));
 }
 
 export function configurationState(job?: ApiJob, unavailable = false, now = Date.now(), changedAt?: string) {

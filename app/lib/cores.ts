@@ -32,10 +32,11 @@ function failureDetail(job: ApiJob) {
 }
 
 // A server whose Agent has not reported its runtime yet has no known core versions.
-export function serverCoreState(server: ApiServer, core: CoreName, cores: ApiCores): CoreState {
+export function serverCoreState(server: ApiServer, core: CoreName, cores: ApiCores, updateJobs?: ReadonlyMap<string, ApiJob>): CoreState {
   if (!server.runtime) return { kind: "unreported" };
   const installed = installedCore(server, core);
-  const job = cores.jobs.find((item) => item.server_id === server.id && item.type === `update-${core}`);
+  const type = `update-${core}`;
+  const job = updateJobs ? updateJobs.get(`${type}:${server.id}`) : cores.jobs.find((item) => item.server_id === server.id && item.type === type);
   if (job && (job.state === "pending" || job.state === "running")) return { kind: "updating", installed, pending: job.state === "pending" };
   const target = coreTarget(cores, core);
   if (!target) return { kind: "untargeted", installed };
@@ -47,8 +48,17 @@ export function serverCoreState(server: ApiServer, core: CoreName, cores: ApiCor
   return { kind: "outdated", installed, target: target.version };
 }
 
-export function coreSummary(servers: ApiServer[], core: CoreName, cores: ApiCores) {
-  const rows = servers.filter((server) => server.agent_status !== "pending").map((server) => ({ server, state: serverCoreState(server, core, cores) }));
+export function coreSummary(servers: ApiServer[], core: CoreName, cores: ApiCores, updateJobs?: ReadonlyMap<string, ApiJob>) {
+  let jobs = updateJobs;
+  if (!jobs) {
+    const indexed = new Map<string, ApiJob>();
+    for (const job of cores.jobs) {
+      const key = `${job.type}:${job.server_id}`;
+      if (!indexed.has(key)) indexed.set(key, job);
+    }
+    jobs = indexed;
+  }
+  const rows = servers.filter((server) => server.agent_status !== "pending").map((server) => ({ server, state: serverCoreState(server, core, cores, jobs) }));
   const count = (...kinds: CoreState["kind"][]) => rows.filter(({ state }) => kinds.includes(state.kind)).length;
   const failed = rows.flatMap(({ server, state }) => state.kind === "failed" ? [{ id: server.id, name: server.name, detail: state.detail }] : []);
   return { total: rows.length, current: count("current"), outdated: count("outdated", "failed"), updating: count("updating"), unreported: count("unreported"), failed };

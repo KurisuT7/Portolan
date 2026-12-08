@@ -11,7 +11,7 @@ import { relativeTime, timeLabel } from "../lib/format";
 import { moveWithin } from "../lib/order";
 import { routeHref } from "../lib/routing";
 import { coresReady } from "../lib/cores";
-import { configurationState, realmForwardId, serverState, singBoxUnit, unitState } from "../lib/status";
+import { configurationState, isUnitRunning, realmForwardId, serverState, singBoxUnit, unitState } from "../lib/status";
 import { cycleWord, formatBytes, totalBytes, trafficOf } from "../lib/traffic";
 import { CoreDialog, CoreLine } from "./cores";
 import { api, errorText, useFleet } from "./data";
@@ -76,10 +76,10 @@ export function ServersPage() {
 
 // Offers the Agent release this panel serves to every server that can install it in place.
 function AgentUpdates() {
-  const { agentVersion, data, errors, refresh } = useFleet();
+  const { agentVersion, data, errors, index, refresh } = useFleet();
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const summary = agentUpdateSummary(data.servers, agentVersion, data.cores.jobs);
+  const summary = agentUpdateSummary(data.servers, agentVersion, index.updateJobs);
   if (errors.servers || errors.cores || (!summary.updatable && !summary.reinstall)) return null;
   async function rollout() {
     setBusy(true);
@@ -334,9 +334,9 @@ function NatFact({ server, mappings }: { server: ApiServer; mappings: NonNullabl
 }
 
 function AgentUpdate({ server }: { server: ApiServer }) {
-  const { agentVersion, data, errors, refresh } = useFleet();
+  const { agentVersion, errors, index, refresh } = useFleet();
   const [busy, setBusy] = useState(false);
-  const state = agentUpdateState(server, agentVersion, data.cores.jobs);
+  const state = agentUpdateState(server, agentVersion, index.updateJobs);
   async function update() {
     setBusy(true);
     try {
@@ -370,7 +370,7 @@ function AgentUpdate({ server }: { server: ApiServer }) {
 }
 
 function RuntimeFact({ server }: { server: ApiServer }) {
-  const { now } = useFleet();
+  const { index, now } = useFleet();
   const runtime = server.runtime;
   if (!runtime) {
     return (
@@ -382,9 +382,9 @@ function RuntimeFact({ server }: { server: ApiServer }) {
     );
   }
   const online = serverState(server, now).label === "在线";
-  const singBox = unitState(server, singBoxUnit, now);
+  const singBox = unitState(server, singBoxUnit, now, index.unitsByServer.get(server.id));
   const realm = runtime.units.filter((unit) => realmForwardId(unit.name));
-  const realmRunning = realm.filter((unit) => unitState(server, unit.name, now)?.running).length;
+  const realmRunning = online ? realm.filter((unit) => isUnitRunning(unit)).length : 0;
   const realmTone = !online || !realm.length ? "neutral" : realmRunning === realm.length ? "good" : "bad";
   return (
     <div className="fact fact-runtime">

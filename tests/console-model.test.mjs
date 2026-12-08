@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { attentionItems, buildIndex, fleetSummary, forwardTarget, regionParts, routeState, targetsServer } from "../app/lib/fleet.ts";
 import { parseTime, relativeTime } from "../app/lib/format.ts";
 import { chartScale, latencyRuns, probeState } from "../app/lib/quality.ts";
 import { parseRoute, routeHref } from "../app/lib/routing.ts";
-import { configurationState, forwardUnit, realmForwardId, singBoxUnit, stoppedUnits, unitState } from "../app/lib/status.ts";
+import { configurationState, forwardUnit, isUnitRunning, realmForwardId, singBoxUnit, stoppedUnits, unitState } from "../app/lib/status.ts";
 import { coreSummary, coresReady, serverCoreState } from "../app/lib/cores.ts";
 import { agentUpdateState, agentUpdateSummary, olderRelease } from "../app/lib/agent.ts";
 
@@ -240,4 +241,251 @@ test("Agent update state follows the reported version and the latest update job"
   assert.deepEqual(agentUpdateSummary(servers, "v0.3.0", jobs), { updatable: 2, reinstall: 1, updating: 1 });
   // A development panel has no release to offer.
   assert.deepEqual(agentUpdateState(servers[1], "dev", []), { kind: "current" });
+});
+
+test("buildIndex preserves first-match precedence for update jobs and runtime units", () => {
+  const servers = [
+    {
+      id: "a",
+      name: "入口",
+      address: "203.0.113.1",
+      agent_status: "online",
+      last_seen_at: fresh,
+      egress_ipv4: true,
+      egress_ipv6: false,
+      runtime: {
+        agent_version: "v0.2.0",
+        sing_box_version: "1.14.2",
+        realm_version: "2.9.6",
+        reported_at: fresh,
+        units: [
+          { name: singBoxUnit, active_state: "failed", sub_state: "failed" },
+          { name: singBoxUnit, active_state: "active", sub_state: "running" },
+          { name: "portolan-realm@f1.service", active_state: "active", sub_state: "running" },
+        ],
+      },
+    },
+    { id: "empty", name: "空单元", address: "203.0.113.2", agent_status: "online", last_seen_at: fresh, egress_ipv4: true, egress_ipv6: false,
+      runtime: { sing_box_version: "1.14.2", realm_version: "2.9.6", reported_at: fresh, units: [] } },
+    { id: "unreported", name: "未上报", address: "203.0.113.3", agent_status: "online", last_seen_at: fresh, egress_ipv4: true, egress_ipv6: false },
+  ];
+  const jobs = [
+    { id: "sb-first", server_id: "a", type: "update-sing-box", state: "failed", result: JSON.stringify({ message: "第一次失败" }), created_at: fresh },
+    { id: "sb-second", server_id: "a", type: "update-sing-box", state: "succeeded", created_at: "2026-10-05T11:00:00Z" },
+    { id: "ag-first", server_id: "a", type: "update-agent", state: "running", created_at: fresh },
+    { id: "ag-second", server_id: "a", type: "update-agent", state: "failed", created_at: "2026-10-05T11:00:00Z" },
+  ];
+  const fleet = { servers, nodes: [], forwards: [], probes: [], config: [], cores: { targets: [], jobs }, traffic: noTraffic };
+  const index = buildIndex(fleet);
+
+  assert.equal(index.updateJobs.get("update-sing-box:a")?.id, "sb-first");
+  assert.equal(index.updateJobs.get("update-agent:a")?.id, "ag-first");
+  assert.equal(index.unitsByServer.get("a")?.get(singBoxUnit)?.active_state, "failed");
+  assert.equal(index.unitsByServer.get("a")?.get("portolan-realm@f1.service")?.sub_state, "running");
+  assert.equal(index.unitsByServer.get("empty")?.size, 0);
+  assert.equal(index.unitsByServer.has("unreported"), false);
+
+  assert.equal(isUnitRunning({ name: singBoxUnit, active_state: "active", sub_state: "running" }), true);
+  assert.equal(isUnitRunning({ name: singBoxUnit, active_state: "active", sub_state: "exited" }), false);
+  assert.equal(isUnitRunning({ name: singBoxUnit, active_state: "failed", sub_state: "failed" }), false);
+});
+
+test("indexed lookups match unindexed scans across status, core, agent, and fleet helpers", () => {
+  const servers = [
+    {
+      id: "a",
+      name: "入口",
+      address: "203.0.113.1",
+      agent_status: "online",
+      last_seen_at: fresh,
+      egress_ipv4: true,
+      egress_ipv6: false,
+      runtime: {
+        agent_version: "v0.2.0",
+        sing_box_version: "1.14.2",
+        realm_version: "2.9.6",
+        reported_at: fresh,
+        units: [
+          { name: singBoxUnit, active_state: "active", sub_state: "running" },
+          { name: singBoxUnit, active_state: "failed", sub_state: "failed" },
+          { name: "portolan-realm@f2.service", active_state: "activating", sub_state: "auto-restart" },
+        ],
+      },
+    },
+    {
+      id: "stale",
+      name: "超时",
+      address: "203.0.113.2",
+      agent_status: "online",
+      last_seen_at: "2026-10-05T11:00:00Z",
+      egress_ipv4: true,
+      egress_ipv6: false,
+      runtime: {
+        agent_version: "v0.1.0",
+        sing_box_version: "1.14.2",
+        realm_version: "2.9.6",
+        reported_at: "2026-10-05T11:00:00Z",
+        units: [{ name: singBoxUnit, active_state: "active", sub_state: "running" }],
+      },
+    },
+    {
+      id: "unreported",
+      name: "未上报",
+      address: "203.0.113.3",
+      agent_status: "online",
+      last_seen_at: fresh,
+      egress_ipv4: true,
+      egress_ipv6: false,
+    },
+  ];
+  const forwards = [
+    { id: "f1", ingress_server_id: "a", name: "f1", listen_port: 1001, networks: ["tcp"], target_host: "198.51.100.1", target_port: 443, engine: "sing-box", enabled: true },
+    { id: "f2", ingress_server_id: "a", name: "f2", listen_port: 1002, networks: ["tcp"], target_host: "198.51.100.2", target_port: 443, engine: "realm", enabled: true },
+    { id: "f3", ingress_server_id: "stale", name: "f3", listen_port: 1003, networks: ["tcp"], target_host: "198.51.100.3", target_port: 443, engine: "sing-box", enabled: true },
+  ];
+  const probes = forwards.map((forward) => ({
+    forward_id: forward.id,
+    server_id: forward.ingress_server_id,
+    checked_at: fresh,
+    attempts: 3,
+    successes: 3,
+    latency_ms: 15,
+    jitter_ms: 1,
+    loss_percent: 0,
+    status: "stable",
+  }));
+  const cores = {
+    targets: [
+      { core: "sing-box", version: "1.14.3", updated_at: "2026-10-05T11:00:00Z" },
+      { core: "realm", version: "2.9.6", updated_at: "2026-10-05T11:00:00Z" },
+    ],
+    jobs: [
+      { id: "j1", server_id: "a", type: "update-sing-box", state: "failed", result: JSON.stringify({ message: "新核心没有正常运行，已换回原版本。" }), created_at: fresh },
+      { id: "j2", server_id: "a", type: "update-sing-box", state: "succeeded", created_at: "2026-10-05T10:00:00Z" },
+      { id: "j3", server_id: "a", type: "update-agent", state: "failed", result: JSON.stringify({ message: "下载失败。" }), created_at: fresh },
+      { id: "j4", server_id: "a", type: "update-agent", state: "running", created_at: "2026-10-05T10:00:00Z" },
+    ],
+  };
+  const fleet = { servers, nodes: [], forwards, probes, config: [], cores, traffic: noTraffic };
+  const index = buildIndex(fleet);
+
+  for (const server of servers) {
+    const unitsMap = index.unitsByServer.get(server.id);
+    for (const unitName of [singBoxUnit, "portolan-realm@f2.service", "portolan-realm@missing.service"]) {
+      assert.deepEqual(unitState(server, unitName, now, unitsMap), unitState(server, unitName, now));
+    }
+    for (const core of ["sing-box", "realm"]) {
+      assert.deepEqual(serverCoreState(server, core, cores, index.updateJobs), serverCoreState(server, core, cores));
+    }
+    assert.deepEqual(agentUpdateState(server, "v0.3.0", index.updateJobs), agentUpdateState(server, "v0.3.0", cores.jobs));
+  }
+  // Stale or unreported servers must still return null even when a map is passed.
+  assert.equal(unitState(servers[1], singBoxUnit, now, index.unitsByServer.get("stale")), null);
+  assert.equal(unitState(servers[2], singBoxUnit, now, index.unitsByServer.get("a")), null);
+
+  for (const core of ["sing-box", "realm"]) {
+    assert.deepEqual(coreSummary(servers, core, cores, index.updateJobs), coreSummary(servers, core, cores));
+  }
+  assert.deepEqual(agentUpdateSummary(servers, "v0.3.0", index.updateJobs), agentUpdateSummary(servers, "v0.3.0", cores.jobs));
+
+  assert.equal(routeState(forwards[0], index, false, now).tone, "good");
+  assert.equal(routeState(forwards[1], index, false, now).stopped, true);
+  assert.equal(routeState(forwards[2], index, false, now).stopped, false);
+
+  const items = attentionItems(fleet, index, {}, now, "v0.3.0");
+  assert.deepEqual(items.map((item) => item.key), [
+    "unit:a:portolan-sing-box.service",
+    "unit:a:portolan-realm@f2.service",
+    "core:a:sing-box",
+    "agent-update:a",
+    "agent:stale",
+  ]);
+});
+
+test("indexed fleet operations scale linearly on a synthetic fleet", () => {
+  const serverCount = 200;
+  const unitsPerServer = 200;
+  const forwardCount = 500;
+  const servers = Array.from({ length: serverCount }, (_, i) => ({
+    id: `s${i}`,
+    name: `Server ${i}`,
+    address: `192.0.2.${(i % 250) + 1}`,
+    agent_status: "online",
+    last_seen_at: fresh,
+    egress_ipv4: true,
+    egress_ipv6: false,
+    runtime: {
+      agent_version: "v0.2.0",
+      sing_box_version: "1.14.2",
+      realm_version: "2.9.6",
+      reported_at: fresh,
+      units: [
+        ...Array.from({ length: unitsPerServer - 1 }, (_, u) => ({
+          name: `portolan-realm@f-${i}-${u}.service`,
+          active_state: "active",
+          sub_state: "running",
+        })),
+        { name: singBoxUnit, active_state: "active", sub_state: "running" },
+      ],
+    },
+  }));
+  const forwards = Array.from({ length: forwardCount }, (_, f) => {
+    const s = f % serverCount;
+    return {
+      id: `f-${s}-${f % (unitsPerServer - 1)}`,
+      ingress_server_id: `s${s}`,
+      name: `Forward ${f}`,
+      listen_port: 10000 + f,
+      networks: ["tcp"],
+      target_host: "198.51.100.1",
+      target_port: 443,
+      engine: f % 2 === 0 ? "realm" : "sing-box",
+      enabled: true,
+    };
+  });
+  const probes = forwards.map((forward) => ({
+    forward_id: forward.id,
+    server_id: forward.ingress_server_id,
+    checked_at: fresh,
+    attempts: 3,
+    successes: 3,
+    latency_ms: 20,
+    jitter_ms: 1,
+    loss_percent: 0,
+    status: "stable",
+  }));
+  const jobs = servers.flatMap((server) => [
+    { id: `j-sb-${server.id}`, server_id: server.id, type: "update-sing-box", state: "succeeded", created_at: fresh },
+    { id: `j-rm-${server.id}`, server_id: server.id, type: "update-realm", state: "succeeded", created_at: fresh },
+    { id: `j-ag-${server.id}`, server_id: server.id, type: "update-agent", state: "succeeded", created_at: fresh },
+  ]);
+  const fleet = {
+    servers,
+    nodes: [],
+    forwards,
+    probes,
+    config: [],
+    cores: {
+      targets: [
+        { core: "sing-box", version: "1.14.3", updated_at: "2026-10-05T11:00:00Z" },
+        { core: "realm", version: "2.9.6", updated_at: "2026-10-05T11:00:00Z" },
+      ],
+      jobs,
+    },
+    traffic: noTraffic,
+  };
+
+  const started = performance.now();
+  const index = buildIndex(fleet);
+  const summary = fleetSummary(fleet, index, now);
+  const items = attentionItems(fleet, index, {}, now, "v0.3.0");
+  const singBox = coreSummary(fleet.servers, "sing-box", fleet.cores, index.updateJobs);
+  const agent = agentUpdateSummary(fleet.servers, "v0.3.0", index.updateJobs);
+  const elapsedMs = performance.now() - started;
+
+  assert.deepEqual(summary, { servers: serverCount, online: serverCount, measured: forwardCount, healthy: forwardCount });
+  assert.equal(items.length, 0);
+  assert.deepEqual(singBox, { total: serverCount, current: 0, outdated: serverCount, updating: 0, unreported: 0, failed: [] });
+  assert.deepEqual(agent, { updatable: serverCount, reinstall: 0, updating: 0 });
+  assert.ok(elapsedMs < 500, `expected indexed fleet refresh to finish within 500ms, took ${elapsedMs.toFixed(1)}ms`);
 });

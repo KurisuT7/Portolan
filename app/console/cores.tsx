@@ -26,14 +26,14 @@ export function CoreDialog({ onClose }: { onClose: () => void }) {
 }
 
 function CoreTargetRow({ core }: { core: CoreName }) {
-  const { data, errors, refresh } = useFleet();
+  const { data, errors, index, refresh } = useFleet();
   const target = coreTarget(data.cores, core)?.version;
   const [releases, setReleases] = useState<ApiCoreRelease[] | null>(null);
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState<"" | "target" | "rollout">("");
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
-  const summary = coreSummary(data.servers, core, data.cores);
+  const summary = coreSummary(data.servers, core, data.cores, index.updateJobs);
   const label = coreLabels[core];
   useEffect(() => {
     api.coreReleases(core).then(setReleases).catch((failure) => {
@@ -127,9 +127,9 @@ function CoreTargetRow({ core }: { core: CoreName }) {
 
 // One core of a server: installed version, service state and update action.
 export function CoreLine({ server, core, tone, detail }: { server: ApiServer; core: CoreName; tone: Tone; detail?: string }) {
-  const { data, errors, refresh } = useFleet();
+  const { data, errors, index, refresh } = useFleet();
   const [busy, setBusy] = useState(false);
-  const state = serverCoreState(server, core, data.cores);
+  const state = serverCoreState(server, core, data.cores, index.updateJobs);
   const installed = state.kind === "unreported" ? "" : state.installed;
   async function update() {
     setBusy(true);
