@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { CircleAlert, LogOut, RefreshCw, Search, Shield, ShieldCheck } from "lucide-react";
 import { ApiError, type TotpSetup } from "../lib/api";
 import { buildIndex } from "../lib/fleet";
@@ -242,6 +242,70 @@ function SecurityDialog({ control, onClose }: { control: ConsoleControl; onClose
   );
 }
 
+function SessionExpiredDialog({ control }: { control: ConsoleControl }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [token, setToken] = useState("");
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, []);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const entered = token || String(new FormData(event.currentTarget).get("token") || "");
+    setBusy(true);
+    setError("");
+    try {
+      await control.relogin(entered, token ? enteredCode(event.currentTarget) : "");
+      toast("已恢复登录");
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === "totp_required") setToken(entered);
+      else setError(securityError(failure));
+      setBusy(false);
+    }
+  }
+  return (
+    <dialog ref={ref} className="dialog reauth-dialog" aria-labelledby={titleId} onCancel={(event) => event.preventDefault()}>
+      <form className="dialog-body gate-form" onSubmit={submit}>
+        <div className="reauth-head">
+          <CircleAlert size={19} aria-hidden="true" />
+          <h2 id={titleId}>{token ? "两步验证" : "会话已过期"}</h2>
+        </div>
+        <p className="muted">登录会话已失效或面板已重启。重新登录后可继续当前编辑，未保存的表单内容不会丢失。</p>
+        {token ? (
+          <Field label="验证码" hint="验证器应用里显示的 6 位数字">
+            <CodeInput />
+          </Field>
+        ) : (
+          <label className="field">
+            <span className="field-label">管理员令牌</span>
+            <input name="token" type="password" autoComplete="current-password" placeholder="请输入管理员令牌" required autoFocus />
+          </label>
+        )}
+        <ErrorText>{error}</ErrorText>
+        <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
+          {busy && <Spinner size={15} />}
+          {token ? "验证并继续" : "重新登录并继续"}
+        </button>
+        {token ? (
+          <button type="button" className="reauth-quit" disabled={busy} onClick={() => { setToken(""); setError(""); }}>
+            重新输入令牌
+          </button>
+        ) : (
+          <button type="button" className="reauth-quit" disabled={busy} onClick={control.exitToLogin}>
+            退出到登录页
+          </button>
+        )}
+      </form>
+    </dialog>
+  );
+}
+
 function Shell({ control }: { control: ConsoleControl }) {
   const route = useRoute();
   const { data, errors, fetchedAt, refresh, reorder } = control;
@@ -315,6 +379,7 @@ function Shell({ control }: { control: ConsoleControl }) {
           {creating === "server" && <ServerForm onClose={() => setCreating(null)} />}
           {creating === "node" && data.servers.length > 0 && <NodeForm onClose={() => setCreating(null)} />}
           {creating === "forward" && data.servers.length > 0 && <ForwardForm onClose={() => setCreating(null)} />}
+          {control.expired && <SessionExpiredDialog control={control} />}
           <Toaster />
         </div>
       </HistoryProvider>

@@ -20,7 +20,7 @@ import { ForwardForm, RouteGrid } from "./forwards";
 import { NodeForm, NodeList } from "./nodes";
 import { SortableGrid } from "./sortable";
 import { Rates, TrafficBreakdown, TrafficPanel } from "./traffic";
-import { Address, Badge, CodeBlock, ConfirmDelete, CopyButton, Dialog, Empty, ErrorText, Field, PageHeader, ProtocolTag, SearchInput, Section, Spinner, Status, toast } from "./ui";
+import { Address, Badge, CodeBlock, ConfirmDelete, CopyButton, Dialog, DialogCancelButton, DialogGuard, Empty, ErrorText, Field, PageHeader, ProtocolTag, SearchInput, Section, Spinner, Status, toast } from "./ui";
 
 function matches(server: ApiServer, query: string) {
   const text = [server.name, server.region, server.address, server.ipv4_address, server.ipv6_address].join(" ").toLowerCase();
@@ -559,6 +559,7 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
   const [natRows, setNatRows] = useState<MappingRow[]>(() => mappingRows(server?.nat_ports));
   const [coresOpen, setCoresOpen] = useState(false);
   const ready = coresReady(data.cores);
+  const [dirty, setDirty] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -601,8 +602,8 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
     );
   }
   return (
-    <Dialog title={server ? "编辑服务器" : "添加服务器"} onClose={onClose} busy={busy}>
-      <form onSubmit={submit}>
+    <Dialog title={server ? "编辑服务器" : "添加服务器"} onClose={onClose} busy={busy} dirty={dirty}>
+      <form onSubmit={submit} onChange={() => setDirty(true)}>
         <fieldset className="dialog-body form" disabled={busy}>
           <Field label="名称">
             <input name="name" defaultValue={server?.name} required maxLength={96} autoFocus placeholder="例如 东京 IIJ" />
@@ -612,7 +613,7 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
               <Field label="连接地址" hint="导出节点和转发入口时使用。留空则使用 Agent 上报的公网地址。">
                 <input name="address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="IPv4、IPv6 或域名" spellCheck={false} />
               </Field>
-              <NatPortsField rows={natRows} onChange={setNatRows} ipv6={serverHost({ ...server, address }).includes(":")} />
+              <NatPortsField rows={natRows} onChange={(rows) => { setDirty(true); setNatRows(rows); }} ipv6={serverHost({ ...server, address }).includes(":")} />
               <Field label="地区" hint="国家代码在前，例如 JP 东京">
                 <input name="region" defaultValue={server.region} />
               </Field>
@@ -629,8 +630,9 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
           {!server && ready && <p className="hint">创建后生成一次性安装命令，地址和地区由 Agent 自动识别。</p>}
           <ErrorText>{error}</ErrorText>
         </fieldset>
+        <DialogGuard />
         <div className="dialog-footer">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
+          <DialogCancelButton disabled={busy}>取消</DialogCancelButton>
           <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy && <Spinner size={15} />}
             {server ? "保存" : "创建"}
