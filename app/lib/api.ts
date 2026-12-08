@@ -372,6 +372,10 @@ export class PortolanApi {
     return (await this.request<{ items: ApiJob[] }>("/api/v1/config-status", { signal })).items ?? [];
   }
 
+  async jobs(signal?: AbortSignal) {
+    return (await this.request<{ items: ApiJob[] }>("/api/v1/jobs", { signal })).items ?? [];
+  }
+
   async cores(signal?: AbortSignal) {
     return this.request<ApiCores>("/api/v1/cores", { signal });
   }

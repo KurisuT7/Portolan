@@ -114,3 +114,23 @@ test("authentication failures preserve HTTP status for the login gate", async (t
     (error) => error instanceof ApiError && error.status === 401,
   );
 });
+
+test("jobs() fetches /api/v1/jobs and returns an empty list when items are absent", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, init });
+    if (calls.length === 1) {
+      return Response.json({
+        items: [{ id: "job_1", server_id: "srv_1", type: "sync", state: "succeeded", created_at: "2026-10-05T12:00:00Z" }],
+      });
+    }
+    return Response.json({});
+  });
+  const api = new PortolanApi();
+  const controller = new AbortController();
+  const items = await api.jobs(controller.signal);
+  assert.equal(calls[0].url, "/api/v1/jobs");
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, "job_1");
+  assert.deepEqual(await api.jobs(), []);
+});

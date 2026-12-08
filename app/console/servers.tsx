@@ -303,9 +303,14 @@ function ServerFacts({ server }: { server: ApiServer }) {
         <Status tone={config.tone}>{config.label}</Status>
         {config.tone !== "good" && <span className="sub">{config.detail}</span>}
         {config.tone === "good" && job?.finished_at && <span className="sub">{timeLabel(job.finished_at)}</span>}
-        <button className="btn btn-sm" disabled={busy || !config.retry} onClick={resync}>
-          {busy ? <Spinner size={14} /> : <RefreshCw size={14} />}重新同步
-        </button>
+        <div className="fact-actions">
+          <button className="btn btn-sm" disabled={busy || !config.retry} onClick={resync}>
+            {busy ? <Spinner size={14} /> : <RefreshCw size={14} />}重新同步
+          </button>
+          <a className="text-link" href={routeHref({ page: "jobs", server: server.id })}>
+            查看任务记录 <ArrowRight size={13} aria-hidden="true" />
+          </a>
+        </div>
       </div>
     </div>
   );

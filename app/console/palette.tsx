@@ -28,6 +28,7 @@ export function CommandPalette({ onClose, onAction }: { onClose: () => void; onA
       { key: "a:server", group: "操作", label: "添加服务器", run: () => onAction("server") },
       { key: "a:node", group: "操作", label: "添加节点", run: () => onAction("node") },
       { key: "a:forward", group: "操作", label: "添加转发", run: () => onAction("forward") },
+      { key: "p:jobs", group: "页面", label: "任务记录", hint: "同步、更新与探测历史 · jobs", run: go({ page: "jobs" }) },
       ...data.servers.map((server) => ({ key: `s:${server.id}`, group: "服务器", label: server.name, hint: serverHost(server) || server.region, run: go({ page: "server", id: server.id }) })),
       ...data.forwards.map((forward) => ({
         key: `f:${forward.id}`,

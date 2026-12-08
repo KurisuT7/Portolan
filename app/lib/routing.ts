@@ -4,7 +4,8 @@ export type Route =
   | { page: "server"; id: string }
   | { page: "nodes"; server?: string }
   | { page: "forwards"; server?: string }
-  | { page: "forward"; id: string };
+  | { page: "forward"; id: string }
+  | { page: "jobs"; server?: string };
 
 // Accepts the current "#/forwards/<id>" form and the older "#forwards?server=<id>" links.
 export function parseRoute(hash: string): Route {
@@ -21,6 +22,7 @@ export function parseRoute(hash: string): Route {
   if (section === "forwards" && id) return { page: "forward", id };
   if (section === "nodes") return { page: "nodes", server };
   if (section === "forwards") return { page: "forwards", server };
+  if (section === "jobs") return { page: "jobs", server };
   return { page: "overview" };
 }
 
@@ -34,6 +36,7 @@ export function routeHref(route: Route) {
       return `#/forwards/${encodeURIComponent(route.id)}`;
     case "nodes":
     case "forwards":
+    case "jobs":
       return `#/${route.page}${route.server ? `?${new URLSearchParams({ server: route.server })}` : ""}`;
     default:
       return "#/";

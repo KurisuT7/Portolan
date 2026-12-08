@@ -15,6 +15,7 @@ import { ServerForm, ServerPage, ServersPage } from "./servers";
 import { NodeForm, NodesPage } from "./nodes";
 import { ForwardForm, ForwardsPage } from "./forwards";
 import { ForwardPage } from "./forward";
+import { JobsPage } from "./jobs";
 import { CommandPalette, type PaletteAction } from "./palette";
 import { ThemeMenu, useThemeSync } from "./theme";
 import { CheckUpdateButton, PanelUpdateButton, PanelUpdateDialog, usePanelUpdate, type PanelUpdateControl } from "./update";
@@ -24,6 +25,7 @@ const tabs: Array<{ label: string; route: Route; pages: Route["page"][] }> = [
   { label: "服务器", route: { page: "servers" }, pages: ["servers", "server"] },
   { label: "节点", route: { page: "nodes" }, pages: ["nodes"] },
   { label: "转发", route: { page: "forwards" }, pages: ["forwards", "forward"] },
+  { label: "任务", route: { page: "jobs" }, pages: ["jobs"] },
 ];
 
 export default function Console() {
@@ -290,6 +292,7 @@ function Shell({ control }: { control: ConsoleControl }) {
             {route.page === "nodes" && <NodesPage server={route.server} />}
             {route.page === "forwards" && <ForwardsPage server={route.server} />}
             {route.page === "forward" && <ForwardPage key={route.id} id={route.id} />}
+            {route.page === "jobs" && <JobsPage server={route.server} />}
           </main>
           <footer className="footer">
             <span>Portolan {version}</span>

@@ -7,6 +7,7 @@ import { parseRoute, routeHref } from "../app/lib/routing.ts";
 import { configurationState, forwardUnit, realmForwardId, singBoxUnit, stoppedUnits, unitState } from "../app/lib/status.ts";
 import { coreSummary, coresReady, serverCoreState } from "../app/lib/cores.ts";
 import { agentUpdateState, agentUpdateSummary, olderRelease } from "../app/lib/agent.ts";
+import { filterJobs, jobDuration, jobResultMessage, jobServerLabel, jobStateLabel, jobStateTone, jobTypeLabel } from "../app/lib/jobs.ts";
 
 const now = Date.parse("2026-10-05T12:00:00Z");
 const fresh = "2026-10-05T11:59:30Z";
@@ -21,8 +22,11 @@ test("routes round-trip and accept legacy hashes", () => {
     { page: "nodes", server: "srv 1" },
     { page: "forwards" },
     { page: "forward", id: "fwd-1" },
-  ]) assert.deepEqual(parseRoute(routeHref(route)), route.page === "forwards" || route.page === "nodes" ? { server: undefined, ...route } : route);
+    { page: "jobs" },
+    { page: "jobs", server: "srv 1" },
+  ]) assert.deepEqual(parseRoute(routeHref(route)), route.page === "forwards" || route.page === "nodes" || route.page === "jobs" ? { server: undefined, ...route } : route);
   assert.deepEqual(parseRoute("#forwards?server=a"), { page: "forwards", server: "a" });
+  assert.deepEqual(parseRoute("#/jobs?server=srv%201"), { page: "jobs", server: "srv 1" });
   assert.deepEqual(parseRoute("#overview"), { page: "overview" });
   assert.deepEqual(parseRoute("#servers?server=a"), { page: "servers" });
   assert.deepEqual(parseRoute("#/servers/%E0"), { page: "overview" });
@@ -240,4 +244,45 @@ test("Agent update state follows the reported version and the latest update job"
   assert.deepEqual(agentUpdateSummary(servers, "v0.3.0", jobs), { updatable: 2, reinstall: 1, updating: 1 });
   // A development panel has no release to offer.
   assert.deepEqual(agentUpdateState(servers[1], "dev", []), { kind: "current" });
+});
+
+test("job helpers format types, states, durations, safe messages, and filters", () => {
+  assert.equal(jobTypeLabel("sync"), "配置同步");
+  assert.equal(jobTypeLabel("update-sing-box"), "更新 sing-box");
+  assert.equal(jobTypeLabel("update-realm"), "更新 Realm");
+  assert.equal(jobTypeLabel("update-agent"), "更新 Agent");
+  assert.equal(jobTypeLabel("probe"), "即时探测");
+  assert.equal(jobTypeLabel("custom"), "custom");
+
+  assert.deepEqual(
+    ["pending", "running", "succeeded", "failed"].map((state) => [jobStateLabel(state), jobStateTone(state)]),
+    [["排队中", "neutral"], ["执行中", "warn"], ["成功", "good"], ["失败", "bad"]],
+  );
+
+  // Go zero timestamps are treated as unset.
+  assert.equal(jobDuration({ state: "pending", started_at: "0001-01-01T00:00:00Z", finished_at: "0001-01-01T00:00:00Z" }, now), "—");
+  assert.equal(jobDuration({ state: "succeeded", started_at: "2026-10-05T11:59:59.500Z", finished_at: "2026-10-05T12:00:00.000Z" }, now), "500 ms");
+  assert.equal(jobDuration({ state: "succeeded", started_at: "2026-10-05T11:59:50Z", finished_at: "2026-10-05T11:59:54.500Z" }, now), "4.5 秒");
+  assert.equal(jobDuration({ state: "running", started_at: "2026-10-05T11:58:30Z", finished_at: "0001-01-01T00:00:00Z" }, now), "1 分 30 秒");
+
+  // Only structured JSON messages are shown; malformed or raw legacy text falls back safely.
+  assert.equal(jobResultMessage({ state: "failed", result: JSON.stringify({ message: "核心配置校验失败，未切换到新配置。" }) }), "核心配置校验失败，未切换到新配置。");
+  assert.equal(jobResultMessage({ state: "failed", result: "raw stderr secret=abc" }), "任务执行失败，请检查该服务器的 Agent 日志。");
+  assert.equal(jobResultMessage({ state: "failed", result: "" }), "任务执行失败，请检查该服务器的 Agent 日志。");
+  assert.equal(jobResultMessage({ state: "succeeded", result: JSON.stringify({ message: "链路正常 · 24.5 ms（3/3 成功）" }) }), "链路正常 · 24.5 ms（3/3 成功）");
+  assert.equal(jobResultMessage({ state: "succeeded", result: "legacy raw stdout" }), "");
+
+  const servers = new Map([["s1", { id: "s1", name: "东京入口" }]]);
+  assert.deepEqual(jobServerLabel("s1", servers), { name: "东京入口", deleted: false });
+  assert.deepEqual(jobServerLabel("s_deleted", servers), { name: "已删除服务器 (s_deleted)", deleted: true });
+
+  const jobs = [
+    { id: "job_sync", server_id: "s1", type: "sync", state: "failed", result: JSON.stringify({ message: "核心配置校验失败，未切换到新配置。" }), created_at: fresh },
+    { id: "job_probe", server_id: "s1", type: "probe", state: "succeeded", result: JSON.stringify({ message: "链路正常 · 24.5 ms（3/3 成功）" }), created_at: fresh },
+    { id: "job_agent", server_id: "s_deleted", type: "update-agent", state: "running", created_at: fresh },
+  ];
+  assert.deepEqual(filterJobs(jobs, { server: "s1", type: "all", state: "all", query: "" }, servers).map((j) => j.id), ["job_sync", "job_probe"]);
+  assert.deepEqual(filterJobs(jobs, { server: undefined, type: "probe", state: "succeeded", query: "24.5" }, servers).map((j) => j.id), ["job_probe"]);
+  assert.deepEqual(filterJobs(jobs, { server: undefined, type: "all", state: "all", query: "东京" }, servers).map((j) => j.id), ["job_sync", "job_probe"]);
+  assert.deepEqual(filterJobs(jobs, { server: undefined, type: "all", state: "all", query: "s_deleted" }, servers).map((j) => j.id), ["job_agent"]);
 });

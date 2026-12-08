@@ -17,6 +17,7 @@ export type Fleet = {
   config: ApiJob[];
   cores: ApiCores;
   traffic: ApiTraffic;
+  jobs: ApiJob[];
 };
 
 export type FleetIndex = ReturnType<typeof buildIndex>;

@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/KurisuT7/Portolan/internal/agentproto"
+	"github.com/KurisuT7/Portolan/internal/model"
 	"github.com/KurisuT7/Portolan/internal/store"
 )
 
@@ -20,7 +22,54 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
+	for index := range items {
+		items[index].Result = publicJobResult(items[index].Type, items[index].State, items[index].Result)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func publicJobResult(jobType, state, result string) string {
+	switch jobType {
+	case "sync":
+		return publicConfigResult(state, result)
+	case model.CoreSingBox.JobType(), model.CoreRealm.JobType(), agentproto.AgentUpdateJob:
+		return publicUpdateResult(jobType, state, result)
+	case "probe":
+		return publicProbeResult(state, result)
+	default:
+		if state != "failed" {
+			return ""
+		}
+		encoded, _ := json.Marshal(map[string]string{"message": "任务执行失败，请检查该服务器的 Agent 日志。"})
+		return string(encoded)
+	}
+}
+
+func publicProbeResult(state, result string) string {
+	switch state {
+	case "failed":
+		encoded, _ := json.Marshal(map[string]string{"message": "即时探测失败，请检查该服务器的 Agent 日志。"})
+		return string(encoded)
+	case "succeeded":
+		message := "已完成即时探测。"
+		var probe model.ForwardProbe
+		if json.Unmarshal([]byte(result), &probe) == nil && probe.Validate() == nil {
+			switch probe.Status {
+			case "stable":
+				message = fmt.Sprintf("链路正常 · %.1f ms（%d/%d 成功）", probe.LatencyMS, probe.Successes, probe.Attempts)
+			case "degraded":
+				message = fmt.Sprintf("链路波动 · %.1f ms，丢包 %.1f%%（%d/%d 成功）", probe.LatencyMS, probe.LossPct, probe.Successes, probe.Attempts)
+			case "down":
+				message = fmt.Sprintf("目标不可达（%d/%d 成功）", probe.Successes, probe.Attempts)
+			case "unsupported":
+				message = "仅 UDP 规则不支持 TCP 探测。"
+			}
+		}
+		encoded, _ := json.Marshal(map[string]string{"message": message})
+		return string(encoded)
+	default:
+		return ""
+	}
 }
 
 func (s *Server) internalError(w http.ResponseWriter, err error) {

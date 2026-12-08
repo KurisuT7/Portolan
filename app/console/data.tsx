@@ -11,8 +11,8 @@ export type Resource = keyof Fleet;
 export type Sortable = "servers" | "forwards";
 export type ResourceErrors = Partial<Record<Resource, string>>;
 
-const resources: Resource[] = ["servers", "nodes", "forwards", "probes", "config", "cores", "traffic"];
-const empty: Fleet = { servers: [], nodes: [], forwards: [], probes: [], config: [], cores: { targets: [], jobs: [] }, traffic: { items: [] } };
+const resources: Resource[] = ["servers", "nodes", "forwards", "probes", "config", "cores", "traffic", "jobs"];
+const empty: Fleet = { servers: [], nodes: [], forwards: [], probes: [], config: [], cores: { targets: [], jobs: [] }, traffic: { items: [] }, jobs: [] };
 
 export const resourceNames: Record<Resource, string> = {
   servers: "服务器",
@@ -22,6 +22,7 @@ export const resourceNames: Record<Resource, string> = {
   config: "配置状态",
   cores: "核心版本",
   traffic: "流量",
+  jobs: "任务记录",
 };
 
 export function errorText(error: unknown) {
