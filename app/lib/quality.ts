@@ -1,4 +1,5 @@
 import type { ApiForward, ApiForwardProbe, ApiForwardProbeHistoryPoint } from "./api";
+import { formatHourMinute, formatMonthDayTime } from "./format.ts";
 
 export const QUALITY_LATENCY_THRESHOLD_MS = 500;
 export const QUALITY_JITTER_THRESHOLD_MS = 30;
@@ -58,27 +59,11 @@ export function getProbePointWindow(
 export function formatProbeWindow(startValue: string, endValue: string) {
   const start = new Date(startValue);
   const end = new Date(endValue);
-  const startText = start.toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  const startText = formatMonthDayTime(start);
   const sameDay = start.getFullYear() === end.getFullYear()
     && start.getMonth() === end.getMonth()
     && start.getDate() === end.getDate();
-  const endText = end.toLocaleString("zh-CN", sameDay ? {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  } : {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  const endText = sameDay ? formatHourMinute(end) : formatMonthDayTime(end);
   return `${startText} – ${endText}`;
 }
 
@@ -197,10 +182,16 @@ export function latencyRuns(points: ApiForwardProbeHistoryPoint[]) {
   return runs;
 }
 
-export function latencySegments(points: ApiForwardProbeHistoryPoint[], width: number, height: number, maximum: number) {
+export function latencySegments(
+  points: ApiForwardProbeHistoryPoint[],
+  width: number,
+  height: number,
+  maximum: number,
+  runs = latencyRuns(points),
+) {
   const x = (index: number) => ((index + 0.5) / Math.max(1, points.length)) * width;
   const y = (latency: number) => height - Math.min(1, Math.max(0, latency / Math.max(1, maximum))) * height;
-  return latencyRuns(points).map((run) => run
+  return runs.map((run) => run
     .map((index, position) => `${position ? "L" : "M"}${x(index).toFixed(2)},${y(points[index].latency).toFixed(2)}`)
     .join(" "));
 }

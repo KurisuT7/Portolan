@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { ApiForward, ApiForwardProbeHistory, ProbeHistoryRange } from "../lib/api";
 import { serverEndpoint } from "../lib/endpoints";
@@ -146,7 +146,6 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
   const [range, setRange] = useState<ProbeHistoryRange>("24h");
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState<{ range: ProbeHistoryRange; history?: ApiForwardProbeHistory; error?: string } | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     api.probeHistory(forward.id, range, controller.signal)
@@ -159,13 +158,19 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
 
   const history = result?.history;
   const loading = result?.range !== range;
-  const points = history?.points ?? [];
-  const latencyKnown = points.some(hasLatency);
-  const sampled = points.filter((point) => point.attempts > 0 && point.status !== "unsupported").length;
-  const incidents = history ? buildQualityIncidents(points, history.summary.to).reverse() : [];
-  const inspected = selected ?? points.length - 1;
-  const point = points[inspected];
-  const window = point ? getProbePointWindow(points, inspected, history!.summary.to) : null;
+  const { points, latencyKnown, sampled, incidents, reversedPoints } = useMemo(() => {
+    if (!history) {
+      return { points: [], latencyKnown: false, sampled: 0, incidents: [], reversedPoints: [] };
+    }
+    const pts = history.points;
+    return {
+      points: pts,
+      latencyKnown: pts.some(hasLatency),
+      sampled: pts.filter((point) => point.attempts > 0 && point.status !== "unsupported").length,
+      incidents: buildQualityIncidents(pts, history.summary.to).reverse(),
+      reversedPoints: [...pts].reverse(),
+    };
+  }, [history]);
   const changed = parseTime(forward.updated_at);
   const edited = changed != null && changed > (parseTime(forward.created_at) ?? changed);
   const changedInRange = history && edited && changed > Date.parse(history.summary.from);
@@ -175,7 +180,7 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
       <div className="section-header">
         <h2>质量</h2>
         <div className="quality-controls">
-          <Segmented label="时间范围" value={range} options={ranges} onChange={(value) => { setRange(value); setSelected(null); }} />
+          <Segmented label="时间范围" value={range} options={ranges} onChange={setRange} />
           <button className="icon-btn" aria-label="刷新" title="刷新" onClick={() => setReload((value) => value + 1)}>
             <RefreshCw size={15} className={loading ? "spin" : ""} />
           </button>
@@ -200,19 +205,7 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
             <div><span>建连失败率</span><strong>{history.summary.availability_percent == null ? "—" : percent(history.summary.loss_percent)}</strong></div>
             <div><span>有采样时段</span><strong>{sampled}<small>/{points.length}</small></strong></div>
           </div>
-          <div className="chart-card">
-            <LatencyChart history={history} selected={selected} onSelect={setSelected} />
-            {point && window && (
-              <div className="inspector" aria-live="polite">
-                <span className="inspector-time">{formatProbeWindow(window.start, window.end)}</span>
-                <Status tone={pointTone(point.status)}>{probeStatusLabel(point.status)}</Status>
-                {hasLatency(point) && <span>延迟 <b>{milliseconds(point.latency)}</b></span>}
-                {hasLatency(point) && <span>抖动 <b>{milliseconds(point.jitter)}</b></span>}
-                {point.attempts > 0 && <span>成功 <b>{point.successes}/{point.attempts}</b></span>}
-                {!hasLatency(point) && <span className="muted">{probePointIssue(point)}</span>}
-              </div>
-            )}
-          </div>
+          <QualityChartCard history={history} range={range} />
           <p className="hint">
             入口 → 目标 TCP 建连，每次检测 3 次。
             {changedInRange ? ` 规则于 ${timeLabel(forward.updated_at)} 修改，此前数据可能属于旧目标。` : ""}
@@ -237,7 +230,7 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
               <table>
                 <thead><tr><th>时段</th><th>状态</th><th>成功 / 尝试</th><th>延迟</th><th>抖动</th></tr></thead>
                 <tbody>
-                  {[...points].reverse().map((sample) => (
+                  {reversedPoints.map((sample) => (
                     <tr key={sample.checked_at}>
                       <td>{timeLabel(sample.checked_at)}</td>
                       <td><Status tone={pointTone(sample.status)}>{probeStatusLabel(sample.status)}</Status></td>
@@ -253,6 +246,40 @@ function Quality({ forward, version }: { forward: ApiForward; version: number })
         </div>
       )}
     </section>
+  );
+}
+
+function QualityChartCard({ history, range }: { history: ApiForwardProbeHistory; range: ProbeHistoryRange }) {
+  const [selection, setSelection] = useState<{ range: ProbeHistoryRange; index: number } | null>(null);
+  const points = history.points;
+  const rawSelected = selection?.range === range ? selection.index : null;
+  const selected = rawSelected != null && points.length > 0 ? Math.min(points.length - 1, Math.max(0, rawSelected)) : null;
+  const inspected = selected ?? points.length - 1;
+  const point = inspected >= 0 ? points[inspected] : undefined;
+  const window = point ? getProbePointWindow(points, inspected, history.summary.to) : null;
+
+  const handleSelect = useCallback((index: number | null) => {
+    setSelection((previous) => {
+      if (index == null) return previous == null ? previous : null;
+      if (previous && previous.range === range && previous.index === index) return previous;
+      return { range, index };
+    });
+  }, [range]);
+
+  return (
+    <div className="chart-card">
+      <LatencyChart history={history} selected={selected} onSelect={handleSelect} />
+      {point && window && (
+        <div className="inspector" aria-live="polite">
+          <span className="inspector-time">{formatProbeWindow(window.start, window.end)}</span>
+          <Status tone={pointTone(point.status)}>{probeStatusLabel(point.status)}</Status>
+          {hasLatency(point) && <span>延迟 <b>{milliseconds(point.latency)}</b></span>}
+          {hasLatency(point) && <span>抖动 <b>{milliseconds(point.jitter)}</b></span>}
+          {point.attempts > 0 && <span>成功 <b>{point.successes}/{point.attempts}</b></span>}
+          {!hasLatency(point) && <span className="muted">{probePointIssue(point)}</span>}
+        </div>
+      )}
+    </div>
   );
 }
 

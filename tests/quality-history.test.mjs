@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  clockLabel,
+  formatHourMinute,
+  formatMonthDayTime,
+  timeLabel,
+} from "../app/lib/format.ts";
+import {
   buildQualityIncidents,
+  formatProbeWindow,
   getProbePointWindow,
   isProbeFresh,
   probePointIssue,
@@ -109,4 +116,74 @@ test("accepts only current probe snapshots as live data", () => {
   assert.equal(isProbeFresh({ ...probe, checked_at: "2026-07-26T00:00:00Z" }, now), false);
   assert.equal(isProbeFresh({ ...probe, checked_at: "2026-07-26T00:02:01Z" }, now), false);
   assert.equal(isProbeFresh({ ...probe, checked_at: "not-a-date" }, now), false);
+});
+
+test("cached date formatters match toLocaleString and toLocaleTimeString output", () => {
+  const timestamps = [
+    "2026-01-01T00:00:00Z",
+    "2026-01-05T03:04:05Z",
+    "2026-07-26T00:00:00Z",
+    "2026-07-26T12:34:56Z",
+    "2026-12-31T23:59:59Z",
+  ];
+
+  for (const iso of timestamps) {
+    const date = new Date(iso);
+    const expectedMonthDayTime = date.toLocaleString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    const expectedHourMinute = date.toLocaleString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    const expectedClock = date.toLocaleTimeString("zh-CN", { hour12: false });
+
+    assert.equal(timeLabel(iso), expectedMonthDayTime);
+    assert.equal(formatMonthDayTime(date), expectedMonthDayTime);
+    assert.equal(formatHourMinute(date), expectedHourMinute);
+    assert.equal(clockLabel(date.getTime()), expectedClock);
+  }
+
+  assert.equal(timeLabel(undefined), "—");
+  assert.equal(timeLabel(""), "—");
+  assert.equal(timeLabel("0001-01-01T00:00:00Z"), "—");
+  assert.equal(timeLabel("not-a-date"), "—");
+
+  // Same-day probe window omits date on the end timestamp; cross-day window keeps it.
+  const sameDayStart = new Date(2026, 6, 26, 8, 15, 0);
+  const sameDayEnd = new Date(2026, 6, 26, 8, 30, 0);
+  const expectedSameDay = `${sameDayStart.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })} – ${sameDayEnd.toLocaleString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })}`;
+  assert.equal(formatProbeWindow(sameDayStart.toISOString(), sameDayEnd.toISOString()), expectedSameDay);
+
+  const crossDayStart = new Date(2026, 6, 26, 23, 45, 0);
+  const crossDayEnd = new Date(2026, 6, 27, 0, 0, 0);
+  const expectedCrossDay = `${crossDayStart.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })} – ${crossDayEnd.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })}`;
+  assert.equal(formatProbeWindow(crossDayStart.toISOString(), crossDayEnd.toISOString()), expectedCrossDay);
 });
