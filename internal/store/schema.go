@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS forward_probes (
   last_error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_forward_probes_latest ON forward_probes(forward_id, checked_at DESC);
+CREATE INDEX IF NOT EXISTS idx_forward_probes_checked_at ON forward_probes(checked_at);
 CREATE TABLE IF NOT EXISTS traffic_counters (
   server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
   counter TEXT NOT NULL,
