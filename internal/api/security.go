@@ -221,6 +221,29 @@ func (s *Server) enableTOTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// verifyAdminTOTP verifies code against the active administrator secret and
+// atomically consumes its time step. On failure or replay it records both
+// per-client and global TOTP failures, logs warnMessage, and writes the
+// totp_invalid error with invalidStatus.
+func (s *Server) verifyAdminTOTP(w http.ResponseWriter, r *http.Request, client, secret string, lastStep int64, code string, invalidStatus int, warnMessage string) bool {
+	step, valid := totp.Verify(secret, code, time.Now(), lastStep)
+	if valid {
+		var err error
+		if valid, err = s.store.ConsumeAdminTOTPStep(r.Context(), step); err != nil {
+			s.internalError(w, err)
+			return false
+		}
+	}
+	if !valid {
+		s.guard.fail(client)
+		s.guard.failTOTP()
+		s.logger.Warn(warnMessage, "client", client, "reason", "totp")
+		writeErrorCode(w, invalidStatus, "totp_invalid", "invalid two-step verification code")
+		return false
+	}
+	return true
+}
+
 // disableTOTP requires a current code, so a stolen session alone cannot remove
 // the second factor.
 func (s *Server) disableTOTP(w http.ResponseWriter, r *http.Request) {
@@ -249,18 +272,7 @@ func (s *Server) disableTOTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	step, valid := totp.Verify(secret, request.Code, time.Now(), lastStep)
-	if valid {
-		if valid, err = s.store.ConsumeAdminTOTPStep(r.Context(), step); err != nil {
-			s.internalError(w, err)
-			return
-		}
-	}
-	if !valid {
-		s.guard.fail(client)
-		s.guard.failTOTP()
-		s.logger.Warn("two-step verification change refused", "client", client, "reason", "totp")
-		writeErrorCode(w, http.StatusBadRequest, "totp_invalid", "invalid two-step verification code")
+	if !s.verifyAdminTOTP(w, r, client, secret, lastStep, request.Code, http.StatusBadRequest, "two-step verification change refused") {
 		return
 	}
 	if err := s.store.DisableAdminTOTP(r.Context()); err != nil {

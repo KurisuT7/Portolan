@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -154,6 +155,171 @@ func TestTwoStepVerificationLifecycle(t *testing.T) {
 	}
 	if plain := loginAs(t, handler, "203.0.113.20:40000", testAdminToken, ""); plain.code != http.StatusOK {
 		t.Fatalf("login after disabling returned %d %v", plain.code, plain.body)
+	}
+}
+
+func enableTestTOTP(t *testing.T, handler http.Handler, owner loginResult) (string, func(int64) string) {
+	t.Helper()
+	setup := httptest.NewRecorder()
+	handler.ServeHTTP(setup, authenticatedRequest(http.MethodPost, "/api/v1/security/totp/setup", nil, owner.cookie, owner.csrf))
+	var pending struct {
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &pending); err != nil || setup.Code != http.StatusOK {
+		t.Fatalf("setup returned %d: %s", setup.Code, setup.Body.String())
+	}
+	step := totp.Step(time.Now())
+	code := func(offset int64) string {
+		value, err := totp.Code(pending.Secret, step+offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	enable := httptest.NewRecorder()
+	handler.ServeHTTP(enable, authenticatedRequest(http.MethodPost, "/api/v1/security/totp",
+		[]byte(`{"code":"`+code(-1)+`"}`), owner.cookie, owner.csrf))
+	if enable.Code != http.StatusNoContent {
+		t.Fatalf("enable returned %d: %s", enable.Code, enable.Body.String())
+	}
+	return pending.Secret, code
+}
+
+func TestAdminTOTPVerificationStatusesLogsAndLockout(t *testing.T) {
+	t.Parallel()
+	var logBuf bytes.Buffer
+	server := newTestServer(t)
+	server.logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+	handler := server.Handler()
+
+	owner := loginAs(t, handler, "203.0.113.30:40000", testAdminToken, "")
+	if owner.code != http.StatusOK {
+		t.Fatalf("initial login returned %d %v", owner.code, owner.body)
+	}
+
+	// Disabling TOTP when it is already off is a 204 no-op.
+	noopDisable := authenticatedRequest(http.MethodDelete, "/api/v1/security/totp", []byte(`{"code":"000000"}`), owner.cookie, owner.csrf)
+	noopDisable.RemoteAddr = "203.0.113.30:40001"
+	noopRec := httptest.NewRecorder()
+	handler.ServeHTTP(noopRec, noopDisable)
+	if noopRec.Code != http.StatusNoContent {
+		t.Fatalf("disable when TOTP is off returned %d: %s", noopRec.Code, noopRec.Body.String())
+	}
+
+	_, code := enableTestTOTP(t, handler, owner)
+
+	// Invalid login code returns 401 totp_invalid and logs "administrator login failed".
+	badLogin := loginAs(t, handler, "203.0.113.31:40000", testAdminToken, "000000")
+	if badLogin.code != http.StatusUnauthorized || badLogin.body["code"] != "totp_invalid" {
+		t.Fatalf("invalid login TOTP returned %d %v", badLogin.code, badLogin.body)
+	}
+	if !strings.Contains(logBuf.String(), `msg="administrator login failed" client=203.0.113.31 reason=totp`) {
+		t.Fatalf("missing login failure warning in log:\n%s", logBuf.String())
+	}
+
+	// Invalid disableTOTP code returns 400 totp_invalid and logs "two-step verification change refused".
+	badDisable := authenticatedRequest(http.MethodDelete, "/api/v1/security/totp", []byte(`{"code":"000000"}`), owner.cookie, owner.csrf)
+	badDisable.RemoteAddr = "203.0.113.32:40000"
+	badDisableRec := httptest.NewRecorder()
+	handler.ServeHTTP(badDisableRec, badDisable)
+	var badDisableBody map[string]any
+	_ = json.Unmarshal(badDisableRec.Body.Bytes(), &badDisableBody)
+	if badDisableRec.Code != http.StatusBadRequest || badDisableBody["code"] != "totp_invalid" {
+		t.Fatalf("invalid disableTOTP returned %d %v", badDisableRec.Code, badDisableBody)
+	}
+	if !strings.Contains(logBuf.String(), `msg="two-step verification change refused" client=203.0.113.32 reason=totp`) {
+		t.Fatalf("missing disableTOTP failure warning in log:\n%s", logBuf.String())
+	}
+
+	// Accumulate remaining invalid TOTP attempts across distinct clients to trigger
+	// global totp_locked without tripping per-client login_locked.
+	for i := 2; i < maxTOTPFailures; i++ {
+		remote := fmt.Sprintf("198.51.100.%d:40000", 10+i)
+		if i%2 == 0 {
+			res := loginAs(t, handler, remote, testAdminToken, "000000")
+			if res.code != http.StatusUnauthorized || res.body["code"] != "totp_invalid" {
+				t.Fatalf("attempt %d login returned %d %v", i, res.code, res.body)
+			}
+		} else {
+			req := authenticatedRequest(http.MethodDelete, "/api/v1/security/totp", []byte(`{"code":"000000"}`), owner.cookie, owner.csrf)
+			req.RemoteAddr = remote
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("attempt %d disableTOTP returned %d: %s", i, rec.Code, rec.Body.String())
+			}
+		}
+	}
+
+	// A fresh client now receives 429 totp_locked on login (with warning log) and on disableTOTP.
+	lockedLogin := loginAs(t, handler, "192.0.2.50:40000", testAdminToken, code(0))
+	if lockedLogin.code != http.StatusTooManyRequests || lockedLogin.body["code"] != "totp_locked" || lockedLogin.cookie != nil {
+		t.Fatalf("locked login returned %d %v", lockedLogin.code, lockedLogin.body)
+	}
+	if !strings.Contains(logBuf.String(), `msg="administrator login refused" client=192.0.2.50 reason=totp_locked`) {
+		t.Fatalf("missing totp_locked warning in log:\n%s", logBuf.String())
+	}
+
+	lockedDisable := authenticatedRequest(http.MethodDelete, "/api/v1/security/totp", []byte(`{"code":"`+code(0)+`"}`), owner.cookie, owner.csrf)
+	lockedDisable.RemoteAddr = "192.0.2.51:40000"
+	lockedDisableRec := httptest.NewRecorder()
+	handler.ServeHTTP(lockedDisableRec, lockedDisable)
+	var lockedDisableBody map[string]any
+	_ = json.Unmarshal(lockedDisableRec.Body.Bytes(), &lockedDisableBody)
+	if lockedDisableRec.Code != http.StatusTooManyRequests || lockedDisableBody["code"] != "totp_locked" || lockedDisableRec.Header().Get("Retry-After") == "" {
+		t.Fatalf("locked disableTOTP returned %d %v (Retry-After=%q)", lockedDisableRec.Code, lockedDisableBody, lockedDisableRec.Header().Get("Retry-After"))
+	}
+}
+
+func TestAdminTOTPLoginSucceedResetsClientFailures(t *testing.T) {
+	t.Parallel()
+	server := newTestServer(t)
+	handler := server.Handler()
+
+	owner := loginAs(t, handler, "203.0.113.40:40000", testAdminToken, "")
+	if owner.code != http.StatusOK {
+		t.Fatalf("initial login returned %d %v", owner.code, owner.body)
+	}
+	_, code := enableTestTOTP(t, handler, owner)
+
+	client := "203.0.113.41"
+	for range maxLoginFailures - 1 {
+		res := loginAs(t, handler, client+":40000", testAdminToken, "000000")
+		if res.code != http.StatusUnauthorized || res.body["code"] != "totp_invalid" {
+			t.Fatalf("failed TOTP login returned %d %v", res.code, res.body)
+		}
+	}
+
+	// Valid TOTP login clears the client's failure record via s.guard.succeed(client).
+	ok := loginAs(t, handler, client+":40001", testAdminToken, code(0))
+	if ok.code != http.StatusOK || ok.cookie == nil {
+		t.Fatalf("valid TOTP login returned %d %v", ok.code, ok.body)
+	}
+	server.guard.mu.Lock()
+	_, tracked := server.guard.clients[client]
+	server.guard.mu.Unlock()
+	if tracked {
+		t.Fatal("successful TOTP login did not reset client failure tracking")
+	}
+
+	// Replaying the same code fails and records both client and global TOTP failures.
+	replay := loginAs(t, handler, client+":40002", testAdminToken, code(0))
+	if replay.code != http.StatusUnauthorized || replay.body["code"] != "totp_invalid" {
+		t.Fatalf("replayed TOTP login returned %d %v", replay.code, replay.body)
+	}
+	server.guard.mu.Lock()
+	entry, tracked := server.guard.clients[client]
+	clientFails := 0
+	if tracked {
+		clientFails = entry.count
+	}
+	totpFails := server.guard.totp.count
+	server.guard.mu.Unlock()
+	if clientFails != 1 {
+		t.Fatalf("expected 1 client failure after reset + replay, got %d", clientFails)
+	}
+	if totpFails != maxLoginFailures {
+		t.Fatalf("expected %d global TOTP failures, got %d", maxLoginFailures, totpFails)
 	}
 }
 

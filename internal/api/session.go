@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/KurisuT7/Portolan/internal/buildinfo"
-	"github.com/KurisuT7/Portolan/internal/totp"
 )
 
 const (
@@ -77,18 +76,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			writeRetry(w, wait, "totp_locked", "too many invalid two-step verification codes")
 			return
 		}
-		step, valid := totp.Verify(secret, request.Code, time.Now(), lastStep)
-		if valid {
-			if valid, err = s.store.ConsumeAdminTOTPStep(r.Context(), step); err != nil {
-				s.internalError(w, err)
-				return
-			}
-		}
-		if !valid {
-			s.guard.fail(client)
-			s.guard.failTOTP()
-			s.logger.Warn("administrator login failed", "client", client, "reason", "totp")
-			writeErrorCode(w, http.StatusUnauthorized, "totp_invalid", "invalid two-step verification code")
+		if !s.verifyAdminTOTP(w, r, client, secret, lastStep, request.Code, http.StatusUnauthorized, "administrator login failed") {
 			return
 		}
 	}
