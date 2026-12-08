@@ -60,7 +60,7 @@ type Server struct {
 	// the cycle on their last day. 1 counts calendar months; zero means 1.
 	TrafficResetDay int            `json:"traffic_reset_day"`
 	AgentStatus     string         `json:"agent_status"`
-	LastSeenAt      time.Time      `json:"last_seen_at,omitempty"`
+	LastSeenAt      time.Time      `json:"last_seen_at,omitzero"`
 	Runtime         *RuntimeStatus `json:"runtime,omitempty"`
 	CreatedAt       time.Time      `json:"created_at"`
 }
@@ -339,7 +339,7 @@ type Node struct {
 	Enabled    bool         `json:"enabled"`
 	Managed    bool         `json:"managed"`
 	Source     string       `json:"source,omitempty"`
-	LastSeenAt time.Time    `json:"last_seen_at,omitempty"`
+	LastSeenAt time.Time    `json:"last_seen_at,omitzero"`
 	Reality    *RealitySpec `json:"reality,omitempty"`
 	SS         *SSSpec      `json:"shadowsocks,omitempty"`
 	Snell      *SnellSpec   `json:"snell,omitempty"`

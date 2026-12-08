@@ -1,6 +1,10 @@
 package model
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
 
 func TestRealityTargetSafetyRules(t *testing.T) {
 	valid := RealitySpec{
@@ -124,4 +128,66 @@ func TestSelectServerTargetAddressSeparatesPublicIngressAndEgressFamilies(t *tes
 	if got := SelectServerTargetAddress(dualEgress, Server{Address: "relay.example.com", IPv6Address: "2001:db8::40"}); got != "relay.example.com" {
 		t.Fatalf("explicit hostname override selected %q", got)
 	}
+}
+
+func TestServerAndNodeLastSeenAtJSONOmitZero(t *testing.T) {
+	t.Parallel()
+	createdAt := time.Date(2026, time.April, 1, 10, 0, 0, 0, time.UTC)
+	lastSeenAt := time.Date(2026, time.April, 1, 12, 30, 45, 0, time.UTC)
+
+	t.Run("Server omits zero LastSeenAt", func(t *testing.T) {
+		raw, err := json.Marshal(Server{ID: "srv-1", Name: "Edge A", CreatedAt: createdAt})
+		if err != nil {
+			t.Fatalf("marshal server: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("unmarshal server map: %v", err)
+		}
+		if _, exists := obj["last_seen_at"]; exists {
+			t.Fatalf("expected last_seen_at to be omitted when zero, got %s", raw)
+		}
+	})
+
+	t.Run("Server serializes non-zero LastSeenAt as RFC3339", func(t *testing.T) {
+		raw, err := json.Marshal(Server{ID: "srv-1", Name: "Edge A", LastSeenAt: lastSeenAt, CreatedAt: createdAt})
+		if err != nil {
+			t.Fatalf("marshal server: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("unmarshal server map: %v", err)
+		}
+		if got, ok := obj["last_seen_at"].(string); !ok || got != lastSeenAt.Format(time.RFC3339) {
+			t.Fatalf("last_seen_at = %#v, want %q", obj["last_seen_at"], lastSeenAt.Format(time.RFC3339))
+		}
+	})
+
+	t.Run("Node omits zero LastSeenAt", func(t *testing.T) {
+		raw, err := json.Marshal(Node{ID: "node-1", ServerID: "srv-1", Name: "Node A", CreatedAt: createdAt})
+		if err != nil {
+			t.Fatalf("marshal node: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("unmarshal node map: %v", err)
+		}
+		if _, exists := obj["last_seen_at"]; exists {
+			t.Fatalf("expected last_seen_at to be omitted when zero, got %s", raw)
+		}
+	})
+
+	t.Run("Node serializes non-zero LastSeenAt as RFC3339", func(t *testing.T) {
+		raw, err := json.Marshal(Node{ID: "node-1", ServerID: "srv-1", Name: "Node A", LastSeenAt: lastSeenAt, CreatedAt: createdAt})
+		if err != nil {
+			t.Fatalf("marshal node: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("unmarshal node map: %v", err)
+		}
+		if got, ok := obj["last_seen_at"].(string); !ok || got != lastSeenAt.Format(time.RFC3339) {
+			t.Fatalf("last_seen_at = %#v, want %q", obj["last_seen_at"], lastSeenAt.Format(time.RFC3339))
+		}
+	})
 }

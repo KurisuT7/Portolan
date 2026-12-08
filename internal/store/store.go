@@ -41,7 +41,7 @@ type NodeSummary struct {
 	Enabled    bool           `json:"enabled"`
 	Managed    bool           `json:"managed"`
 	Source     string         `json:"source,omitempty"`
-	LastSeenAt time.Time      `json:"last_seen_at,omitempty"`
+	LastSeenAt time.Time      `json:"last_seen_at,omitzero"`
 	Profile    string         `json:"profile"`
 	CreatedAt  time.Time      `json:"created_at"`
 }
@@ -57,8 +57,8 @@ type JobSummary struct {
 	// active: current, behind, ahead, or empty when either side is unknown.
 	Applied    string    `json:"applied,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
-	StartedAt  time.Time `json:"started_at,omitempty"`
-	FinishedAt time.Time `json:"finished_at,omitempty"`
+	StartedAt  time.Time `json:"started_at,omitzero"`
+	FinishedAt time.Time `json:"finished_at,omitzero"`
 }
 
 type ForwardProbeHistory struct {

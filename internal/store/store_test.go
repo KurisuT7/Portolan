@@ -551,3 +551,81 @@ func TestMigrationRepairsLegacyDiscoveredProfiles(t *testing.T) {
 		t.Fatalf("legacy discovered profile was not repaired: %q", profile)
 	}
 }
+
+func TestSummaryTimestampsJSONOmitZero(t *testing.T) {
+	t.Parallel()
+	createdAt := time.Date(2026, time.April, 1, 10, 0, 0, 0, time.UTC)
+	lastSeenAt := time.Date(2026, time.April, 1, 11, 15, 30, 0, time.UTC)
+	startedAt := time.Date(2026, time.April, 1, 12, 0, 0, 0, time.UTC)
+	finishedAt := time.Date(2026, time.April, 1, 12, 5, 10, 0, time.UTC)
+
+	t.Run("NodeSummary omits zero LastSeenAt", func(t *testing.T) {
+		raw, err := json.Marshal(NodeSummary{ID: "node-1", ServerID: "srv-1", Name: "Node A", CreatedAt: createdAt})
+		if err != nil {
+			t.Fatalf("marshal node summary: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("unmarshal node summary map: %v", err)
+		}
+		if _, exists := obj["last_seen_at"]; exists {
+			t.Fatalf("expected last_seen_at to be omitted when zero, got %s", raw)
+		}
+	})
+
+	t.Run("NodeSummary serializes non-zero LastSeenAt as RFC3339", func(t *testing.T) {
+		raw, err := json.Marshal(NodeSummary{
+			ID: "node-1", ServerID: "srv-1", Name: "Node A",
+			LastSeenAt: lastSeenAt, CreatedAt: createdAt,
+		})
+		if err != nil {
+			t.Fatalf("marshal node summary: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("unmarshal node summary map: %v", err)
+		}
+		if got, ok := obj["last_seen_at"].(string); !ok || got != lastSeenAt.Format(time.RFC3339) {
+			t.Fatalf("last_seen_at = %#v, want %q", obj["last_seen_at"], lastSeenAt.Format(time.RFC3339))
+		}
+	})
+
+	t.Run("JobSummary omits zero StartedAt and FinishedAt", func(t *testing.T) {
+		raw, err := json.Marshal(JobSummary{
+			ID: "job-1", ServerID: "srv-1", Type: "sync", State: "queued", CreatedAt: createdAt,
+		})
+		if err != nil {
+			t.Fatalf("marshal job summary: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("unmarshal job summary map: %v", err)
+		}
+		if _, exists := obj["started_at"]; exists {
+			t.Fatalf("expected started_at to be omitted when zero, got %s", raw)
+		}
+		if _, exists := obj["finished_at"]; exists {
+			t.Fatalf("expected finished_at to be omitted when zero, got %s", raw)
+		}
+	})
+
+	t.Run("JobSummary serializes non-zero StartedAt and FinishedAt as RFC3339", func(t *testing.T) {
+		raw, err := json.Marshal(JobSummary{
+			ID: "job-1", ServerID: "srv-1", Type: "sync", State: "succeeded",
+			CreatedAt: createdAt, StartedAt: startedAt, FinishedAt: finishedAt,
+		})
+		if err != nil {
+			t.Fatalf("marshal job summary: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatalf("unmarshal job summary map: %v", err)
+		}
+		if got, ok := obj["started_at"].(string); !ok || got != startedAt.Format(time.RFC3339) {
+			t.Fatalf("started_at = %#v, want %q", obj["started_at"], startedAt.Format(time.RFC3339))
+		}
+		if got, ok := obj["finished_at"].(string); !ok || got != finishedAt.Format(time.RFC3339) {
+			t.Fatalf("finished_at = %#v, want %q", obj["finished_at"], finishedAt.Format(time.RFC3339))
+		}
+	})
+}
