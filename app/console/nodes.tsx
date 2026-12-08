@@ -1,8 +1,8 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, ChevronDown, Link2, Pencil, Plus, Trash2, X } from "lucide-react";
-import { ApiError, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type ClientExport, type SavedNode } from "../lib/api";
+import { Check, ChevronDown, Link2, Pencil, Plus, QrCode as QrCodeIcon, Trash2, X } from "lucide-react";
+import { ApiError, type ApiForward, type ApiNode, type ApiNodeSettings, type ApiServer, type ClientExport, type QrMatrix, type SavedNode } from "../lib/api";
 import { displayPort, publicPort, serverHost } from "../lib/endpoints";
 import { regionParts } from "../lib/fleet";
 import { hostRanges, natPortHint } from "../lib/nat";
@@ -19,6 +19,7 @@ import {
   groupNodesByServer,
   nextDraftProtocol,
   nodeProtocols,
+  nodeSupportsQr,
   protocolLabels,
   validateNodeDrafts,
   type ClientFormat,
@@ -29,7 +30,7 @@ import { configurationState, serverState, singBoxUnit, unitState } from "../lib/
 import { cycleWord, formatBytes, portsCounted, totalBytes, trafficOf } from "../lib/traffic";
 import { api, errorText, useFleet } from "./data";
 import { navigate } from "./hooks";
-import { CodeBlock, ConfirmDelete, CopyButton, copyText, Dialog, Empty, ErrorText, Field, MenuButton, PageHeader, ProtocolTag, SearchInput, Segmented, Spinner, Status, toast, useCopied } from "./ui";
+import { CodeBlock, ConfirmDelete, CopyButton, copyText, Dialog, Empty, ErrorText, Field, MenuButton, PageHeader, ProtocolTag, QrCode, SearchInput, Segmented, Spinner, Status, toast, useCopied } from "./ui";
 
 type Protocol = ApiNode["protocol"];
 const protocols = nodeProtocols;
@@ -90,19 +91,30 @@ export function NodesPage({ server }: { server?: string }) {
   );
 }
 
-// One click copies the share link; the dialog only appears when the browser refuses clipboard access.
+// One click copies the share link; the dialog appears for QR export or when the browser refuses clipboard access.
 export function useNodeLink() {
   const { index } = useFleet();
   const [copied, setCopied] = useCopied();
-  const [fallback, setFallback] = useState<{ title: string; surge: boolean; value: string } | null>(null);
-  async function copyLink(node: ApiNode, forward?: ApiForward, format?: ClientFormat) {
-    const ingress = forward ? index.servers.get(forward.ingress_server_id) : undefined;
+  const [loadingQr, setLoadingQr] = useState("");
+  const [modal, setModal] = useState<{ title: string; subject: string; copyLabel: string; value: string; qr?: QrMatrix } | null>(null);
+
+  function resolveEndpoint(node: ApiNode, forward?: ApiForward) {
+    if (!forward) return { ok: true as const, endpoint: undefined };
+    const ingress = index.servers.get(forward.ingress_server_id);
     const address = serverHost(ingress);
-    const port = forward ? publicPort(ingress, address, forward.listen_port) : null;
-    if (forward && port == null) return toast(`入口端口 ${forward.listen_port} 不在 NAT 端口映射内`, "bad");
-    const endpoint = forward && port != null ? { address, port, name: node.name } : undefined;
+    const port = publicPort(ingress, address, forward.listen_port);
+    if (port == null) {
+      toast(`入口端口 ${forward.listen_port} 不在 NAT 端口映射内`, "bad");
+      return { ok: false as const, endpoint: undefined };
+    }
+    return { ok: true as const, endpoint: { address, port, name: node.name } };
+  }
+
+  async function copyLink(node: ApiNode, forward?: ApiForward, format?: ClientFormat) {
+    const resolved = resolveEndpoint(node, forward);
+    if (!resolved.ok) return;
     const surge = format === "surge";
-    const request = api.exportNode(node.id, endpoint).then((client) => {
+    const request = api.exportNode(node.id, resolved.endpoint).then((client) => {
       if (surge && !client.surge_line) throw new Error("Surge 不支持这个节点的加密方式");
       return surge ? client.surge_line! : exportValue(client);
     });
@@ -113,22 +125,54 @@ export function useNodeLink() {
       toast(forward ? `已复制经入口连接的${what}` : `已复制${what}`);
     } catch {
       try {
-        setFallback({ title: node.name, surge, value: await request });
+        setModal({
+          title: surge ? "Surge 配置" : "节点链接",
+          subject: node.name,
+          copyLabel: surge ? "复制 Surge 配置" : "复制链接",
+          value: await request,
+        });
       } catch (failure) {
         toast(errorText(failure), "bad");
       }
     }
   }
-  const dialog: ReactNode = fallback && (
-    <Dialog title={fallback.surge ? "Surge 配置" : "节点链接"} onClose={() => setFallback(null)}>
+
+  async function showQr(node: ApiNode, forward?: ApiForward) {
+    const resolved = resolveEndpoint(node, forward);
+    if (!resolved.ok) return;
+    const key = forward?.id ?? node.id;
+    setLoadingQr(key);
+    try {
+      const client = await api.exportNode(node.id, resolved.endpoint);
+      if (!client.uri || !client.qr) {
+        toast("该节点不支持二维码导出", "bad");
+        return;
+      }
+      setModal({
+        title: forward ? "客户端二维码" : "节点二维码",
+        subject: forward ? forward.name : node.name,
+        copyLabel: "复制链接",
+        value: client.uri,
+        qr: client.qr,
+      });
+    } catch (failure) {
+      toast(errorText(failure), "bad");
+    } finally {
+      setLoadingQr("");
+    }
+  }
+
+  const dialog: ReactNode = modal && (
+    <Dialog title={modal.title} onClose={() => setModal(null)}>
       <div className="dialog-body">
-        <p><strong>{fallback.title}</strong></p>
-        <CodeBlock value={fallback.value} label={fallback.surge ? "复制 Surge 配置" : "复制链接"} />
+        <p><strong>{modal.subject}</strong></p>
+        {modal.qr && <QrCode matrix={modal.qr} label={`${modal.subject} 二维码`} />}
+        <CodeBlock value={modal.value} label={modal.copyLabel} />
         <p className="hint">包含连接密钥，请勿公开分享。</p>
       </div>
     </Dialog>
   );
-  return { copyLink, copied, dialog };
+  return { copyLink, showQr, copied, loadingQr, dialog };
 }
 
 // Copies the client configuration of node, through forward when given. A
@@ -160,18 +204,66 @@ export function NodeLinkButton({ link, node, forward, label, title, disabled }: 
   );
 }
 
-// Each form of a node's client configuration, with its own copy button.
+// Opens the scannable QR modal for URI-capable nodes (Reality and Shadowsocks).
+export function NodeQrButton({ link, node, forward, disabled }: {
+  link: ReturnType<typeof useNodeLink>;
+  node: ApiNode;
+  forward?: ApiForward;
+  disabled?: boolean;
+}) {
+  if (!nodeSupportsQr(node)) return null;
+  const key = forward?.id ?? node.id;
+  const busy = link.loadingQr === key;
+  const targetName = forward ? forward.name : node.name;
+  const label = `显示 ${targetName} 二维码`;
+  return (
+    <button
+      type="button"
+      className="btn btn-sm btn-icon"
+      disabled={disabled || !!link.loadingQr}
+      aria-label={label}
+      title={forward ? "显示经此入口连接的二维码" : "显示二维码"}
+      onClick={() => void link.showQr(node, forward)}
+    >
+      {busy ? <Spinner size={14} /> : <QrCodeIcon size={14} aria-hidden="true" />}
+    </button>
+  );
+}
+
+// Each form of a node's client configuration, with its own copy button and inline QR toggle.
 function ClientExports({ name, client }: { name: string; client: ClientExport }) {
+  const [showQr, setShowQr] = useState(false);
   const forms = clientFormats(client);
   if (!forms.length) return <p className="hint">服务器地址识别后可在节点列表复制链接。</p>;
   return (
     <>
-      {forms.map(({ format, value }) => (
-        <div className="client-export" key={format}>
-          <span>{clientFormatLabels[format]}</span>
-          <CodeBlock value={value} label={`复制 ${name} ${clientFormatLabels[format]}`} />
-        </div>
-      ))}
+      {forms.map(({ format, value }) => {
+        const qr = format === "link" ? client.qr : undefined;
+        return (
+          <div className="client-export" key={format}>
+            <div className="client-export-head">
+              <span>{clientFormatLabels[format]}</span>
+              {qr && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-expanded={showQr}
+                  onClick={() => setShowQr((open) => !open)}
+                >
+                  <QrCodeIcon size={14} aria-hidden="true" />
+                  {showQr ? "收起二维码" : "二维码"}
+                </button>
+              )}
+            </div>
+            <CodeBlock value={value} label={`复制 ${name} ${clientFormatLabels[format]}`} />
+            {qr && showQr && (
+              <div className="client-export-qr">
+                <QrCode matrix={qr} label={`${name} 二维码`} />
+              </div>
+            )}
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -238,6 +330,7 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
                       </span>
                       <div className="node-actions">
                         <NodeLinkButton link={link} node={node} label="复制链接" disabled={!!errors.nodes} />
+                        <NodeQrButton link={link} node={node} disabled={!!errors.nodes} />
                         {node.managed && (
                           <button className="icon-btn" disabled={!!errors.nodes || !!opening} aria-label={`编辑 ${node.name}`} title="编辑" onClick={() => void edit(node)}>
                             {opening === node.id ? <Spinner size={15} /> : <Pencil size={15} />}

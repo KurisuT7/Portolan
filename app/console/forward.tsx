@@ -13,7 +13,7 @@ import { LatencyChart } from "./chart";
 import { api, errorText, useFleet } from "./data";
 import { engineLabels, ForwardForm, networksLabel, probeBadge } from "./forwards";
 import { navigate } from "./hooks";
-import { NodeLinkButton, useNodeLink } from "./nodes";
+import { NodeLinkButton, NodeQrButton, useNodeLink } from "./nodes";
 import { TrafficPanel } from "./traffic";
 import { Address, Badge, ConfirmDelete, CopyButton, Empty, PageHeader, Segmented, Spinner, Status, toast, type Tone } from "./ui";
 
@@ -95,7 +95,10 @@ export function ForwardPage({ id }: { id: string }) {
             <Status tone={config.tone}>配置{config.label}</Status>
             {route.stopped && <Status tone="bad">转发进程未运行 · {route.engineDetail}</Status>}
             {target.node && forward.enabled && endpoint && (
-              <NodeLinkButton link={link} node={target.node} forward={forward} label="复制客户端链接" title="地址和端口已替换为此入口" />
+              <span className="node-link-actions">
+                <NodeLinkButton link={link} node={target.node} forward={forward} label="复制客户端链接" title="地址和端口已替换为此入口" />
+                <NodeQrButton link={link} node={target.node} forward={forward} />
+              </span>
             )}
           </div>
         </div>

@@ -9,6 +9,7 @@ import {
   defaultNodeName,
   nextDraftProtocol,
   nodeFormValues,
+  nodeSupportsQr,
   validateNodeDrafts,
 } from "../app/lib/nodes.ts";
 
@@ -73,6 +74,12 @@ test("only Shadowsocks methods Surge implements offer a choice of form", () => {
   assert.deepEqual(clientFormatChoices({ protocol: "shadowsocks", profile: "外部 · aes-256-gcm" }), ["link", "surge"]);
   assert.deepEqual(clientFormatChoices({ protocol: "shadowsocks", profile: "2022-blake3-chacha20-poly1305" }), []);
   assert.deepEqual(clientFormatChoices({ protocol: "snell", profile: "Snell v6" }), []);
+});
+
+test("only URI-capable protocols support QR export", () => {
+  assert.equal(nodeSupportsQr({ protocol: "vless-reality" }), true);
+  assert.equal(nodeSupportsQr({ protocol: "shadowsocks" }), true);
+  assert.equal(nodeSupportsQr({ protocol: "snell" }), false);
 });
 
 test("multi-node draft helpers pick distinct protocols and predictable default names", () => {

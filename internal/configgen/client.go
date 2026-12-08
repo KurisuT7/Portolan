@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/KurisuT7/Portolan/internal/model"
+	"github.com/KurisuT7/Portolan/internal/qrcode"
 )
 
 type PublishedEndpoint struct {
@@ -21,6 +22,7 @@ type PublishedEndpoint struct {
 type ClientExport struct {
 	URI       string         `json:"uri,omitempty"`
 	SurgeLine string         `json:"surge_line,omitempty"`
+	QR        *qrcode.Matrix `json:"qr,omitempty"`
 	Details   map[string]any `json:"details"`
 }
 
@@ -51,7 +53,7 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 			query.Set(key, value)
 		}
 		uri := &url.URL{Scheme: "vless", User: url.User(node.Reality.UUID), Host: hostPort, RawQuery: query.Encode(), Fragment: endpoint.Name}
-		return ClientExport{URI: uri.String(), Details: map[string]any{"protocol": "vless", "reality": true}}, nil
+		return withQR(ClientExport{URI: uri.String(), Details: map[string]any{"protocol": "vless", "reality": true}})
 	case model.ProtocolShadowsocks:
 		userinfo := base64.RawURLEncoding.EncodeToString([]byte(node.SS.Method + ":" + node.SS.Password))
 		// SIP002 forbids Base64 user info for AEAD-2022 methods.
@@ -65,11 +67,11 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 			query = "/?plugin=" + percentEncode("shadow-tls;host="+stls.HandshakeServer+";password="+stls.Password+";version=3")
 			details["shadow_tls"] = true
 		}
-		return ClientExport{
+		return withQR(ClientExport{
 			URI:       "ss://" + userinfo + "@" + hostPort + query + "#" + url.PathEscape(endpoint.Name),
 			SurgeLine: surgeShadowsocksLine(node, endpoint),
 			Details:   details,
-		}, nil
+		})
 	case model.ProtocolSnell:
 		line := fmt.Sprintf("%s = snell, %s, %d, psk=%s, version=%d", endpoint.Name, endpoint.Address, endpoint.Port, node.Snell.PSK, node.Snell.Version)
 		details := map[string]any{"protocol": "snell", "version": node.Snell.Version}
@@ -127,6 +129,18 @@ func percentEncode(value string) string {
 		}
 	}
 	return encoded.String()
+}
+
+func withQR(export ClientExport) (ClientExport, error) {
+	if export.URI == "" {
+		return export, nil
+	}
+	matrix, err := qrcode.Encode(export.URI)
+	if err != nil {
+		return ClientExport{}, err
+	}
+	export.QR = matrix
+	return export, nil
 }
 
 func valueOr(value, fallback string) string {

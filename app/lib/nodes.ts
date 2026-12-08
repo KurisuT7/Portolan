@@ -234,6 +234,10 @@ export function clientFormatChoices(node: Pick<ApiNode, "protocol" | "profile">)
   return method === surgeLacksMethod ? [] : ["link", "surge"];
 }
 
+export function nodeSupportsQr(node: Pick<ApiNode, "protocol">) {
+  return node.protocol === "vless-reality" || node.protocol === "shadowsocks";
+}
+
 export function clientFormats(client: ClientExport) {
   const forms: { format: ClientFormat; value: string }[] = [
     { format: "link", value: client.uri ?? "" },

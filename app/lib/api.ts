@@ -196,7 +196,9 @@ export type ApiJob = {
   finished_at?: string;
 };
 
-export type ClientExport = { uri?: string; surge_line?: string; name?: string };
+export type QrMatrix = { size: number; rows: string[] };
+
+export type ClientExport = { uri?: string; surge_line?: string; qr?: QrMatrix; name?: string };
 
 export type CoreName = "sing-box" | "realm";
 
@@ -248,7 +250,7 @@ export type ApiPanelUpdate = {
   last?: ApiPanelUpdateRun;
 };
 
-export type TotpSetup = { secret: string; uri: string; qr: { size: number; rows: string[] } };
+export type TotpSetup = { secret: string; uri: string; qr: QrMatrix };
 
 export class ApiError extends Error {
   constructor(

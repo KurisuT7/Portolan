@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Copy, LoaderCircle, Search, X } from "lucide-react";
-import type { ApiForwardProbeHistoryPoint, ApiNode } from "../lib/api";
+import type { ApiForwardProbeHistoryPoint, ApiNode, QrMatrix } from "../lib/api";
 import { protocolShort } from "../lib/nodes";
 import { hasLatency } from "../lib/quality";
 import type { StatusTone } from "../lib/status";
@@ -260,6 +260,21 @@ export function CodeBlock({ value, label }: { value: string; label: string }) {
       <pre tabIndex={0}>{value}</pre>
       <CopyButton value={value} label={label}>复制</CopyButton>
     </div>
+  );
+}
+
+export function QrCode({ matrix, label }: { matrix: QrMatrix; label: string }) {
+  const quiet = 4;
+  const size = matrix.size + quiet * 2;
+  let modules = "";
+  matrix.rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) if (row[x] === "1") modules += `M${x + quiet} ${y + quiet}h1v1h-1z`;
+  });
+  return (
+    <svg className="qr" viewBox={`0 0 ${size} ${size}`} role="img" aria-label={label} shapeRendering="crispEdges">
+      <rect width={size} height={size} fill="#fff" />
+      <path d={modules} fill="#000" />
+    </svg>
   );
 }
 

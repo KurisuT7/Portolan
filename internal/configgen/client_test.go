@@ -140,3 +140,44 @@ func TestShadowTLSExports(t *testing.T) {
 		t.Fatalf("Surge line = %q", export.SurgeLine)
 	}
 }
+
+func TestExportClientPopulatesQRForURIProtocolsOnly(t *testing.T) {
+	privateKey, publicKey, err := RealityKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := PublishedEndpoint{Address: "203.0.113.9", Port: 443, Name: "Tokyo"}
+
+	reality := model.Node{ID: "r", Name: "Reality", Protocol: model.ProtocolReality, ListenPort: 443, Reality: &model.RealitySpec{
+		UUID: "6d1f0d6e-2f1c-4c55-9b5f-6a0c1e7b8f10", HandshakeServer: "aws.amazon.com", HandshakePort: 443,
+		ServerName: "aws.amazon.com", PrivateKey: privateKey, PublicKey: publicKey, ShortIDs: []string{"0123456789abcdef"},
+		Fingerprint: "chrome", Transport: "tcp", Flow: "xtls-rprx-vision",
+	}}
+	re, err := ExportClient(reality, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if re.QR == nil || re.QR.Size <= 0 || len(re.QR.Rows) != re.QR.Size {
+		t.Fatalf("expected QR matrix for Reality export, got %#v", re.QR)
+	}
+
+	ss := model.Node{ID: "s", Name: "SS", Protocol: model.ProtocolShadowsocks, ListenPort: 8388,
+		SS: &model.SSSpec{Method: "aes-256-gcm", Password: "secret"}}
+	se, err := ExportClient(ss, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if se.QR == nil || se.QR.Size <= 0 || len(se.QR.Rows) != se.QR.Size {
+		t.Fatalf("expected QR matrix for Shadowsocks export, got %#v", se.QR)
+	}
+
+	snell := model.Node{ID: "n", Name: "Snell", Protocol: model.ProtocolSnell, ListenPort: 6160,
+		Snell: &model.SnellSpec{Version: 6, PSK: "correct-horse-battery"}}
+	ne, err := ExportClient(snell, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ne.QR != nil {
+		t.Fatalf("expected nil QR matrix for Snell export, got %#v", ne.QR)
+	}
+}

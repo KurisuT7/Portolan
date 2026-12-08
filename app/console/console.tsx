@@ -9,7 +9,7 @@ import { routeHref, type Route } from "../lib/routing";
 import { api, errorText, FleetProvider, resourceNames, useConsole, type ConsoleControl, type Resource } from "./data";
 import { HistoryProvider } from "./history";
 import { useRoute } from "./hooks";
-import { CodeBlock, Dialog, ErrorText, Field, Spinner, toast, Toaster } from "./ui";
+import { CodeBlock, Dialog, ErrorText, Field, QrCode, Spinner, toast, Toaster } from "./ui";
 import { OverviewPage } from "./overview";
 import { ServerForm, ServerPage, ServersPage } from "./servers";
 import { NodeForm, NodesPage } from "./nodes";
@@ -143,21 +143,6 @@ function Login({ login }: { login: (token: string, code?: string) => Promise<voi
         </button>
       )}
     </form>
-  );
-}
-
-function QrCode({ matrix, label }: { matrix: TotpSetup["qr"]; label: string }) {
-  const quiet = 4;
-  const size = matrix.size + quiet * 2;
-  let modules = "";
-  matrix.rows.forEach((row, y) => {
-    for (let x = 0; x < row.length; x++) if (row[x] === "1") modules += `M${x + quiet} ${y + quiet}h1v1h-1z`;
-  });
-  return (
-    <svg className="qr" viewBox={`0 0 ${size} ${size}`} role="img" aria-label={label} shapeRendering="crispEdges">
-      <rect width={size} height={size} fill="#fff" />
-      <path d={modules} fill="#000" />
-    </svg>
   );
 }
 

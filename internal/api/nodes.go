@@ -50,6 +50,7 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, result)
 }
 
@@ -98,6 +99,7 @@ func (s *Server) createNodes(w http.ResponseWriter, r *http.Request) {
 		item["protocol"] = node.Protocol
 		items = append(items, item)
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"items":      items,
 		"updated_at": createdAt,
@@ -175,6 +177,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !updatedAt.IsZero() {
 		result["updated_at"] = updatedAt
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -348,6 +351,7 @@ func (s *Server) exportNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, client)
 }
 

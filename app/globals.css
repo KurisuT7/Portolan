@@ -157,6 +157,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; font-variant-num
 .btn-danger-quiet { color: var(--bad); }
 .btn-danger-quiet:hover:not(:disabled) { border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: var(--bad-soft); }
 .btn-sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; }
+.btn-icon { width: 28px; padding: 0; }
 .btn-block { width: 100%; height: 40px; }
 
 .icon-btn {
@@ -579,7 +580,9 @@ kbd { padding: 1px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--li
 .route-card-foot .btn { white-space: nowrap; }
 .server-card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; }
 .route-card-foot .mono { color: var(--text); font-size: 12.5px; }
+.node-link-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .route-card-foot .btn,
+.route-card-foot .node-link-actions,
 .server-card .copyable,
 .route-card > .status { position: relative; z-index: 1; }
 .route-card > .status { font-size: 12.5px; }
@@ -856,7 +859,9 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .created-card { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
 .created-head { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
 .client-export { display: grid; gap: 6px; min-width: 0; }
-.client-export > span { color: var(--text-3); font-size: 12px; }
+.client-export-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.client-export-head > span { color: var(--text-3); font-size: 12px; }
+.client-export-qr { padding: 8px 0 2px; }
 .saved { display: flex; align-items: center; gap: 9px; font-size: 16px; }
 .saved svg { color: var(--accent-text); }
 .dialog .endpoint-hero { justify-content: space-between; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--accent-text) 25%, transparent); border-radius: 14px; background: var(--accent-soft); }

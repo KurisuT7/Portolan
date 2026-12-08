@@ -6,12 +6,11 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/KurisuT7/Portolan/internal/qrcode"
 	"github.com/KurisuT7/Portolan/internal/totp"
-	"rsc.io/qr"
 )
 
 const (
@@ -145,11 +144,6 @@ func writeRetry(w http.ResponseWriter, wait time.Duration, code, message string)
 	writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": message, "code": code, "retry_after": seconds})
 }
 
-type qrMatrix struct {
-	Size int      `json:"size"`
-	Rows []string `json:"rows"`
-}
-
 // setupTOTP creates a secret for this session. It is stored only after the
 // administrator confirms a code from the authenticator app.
 func (s *Server) setupTOTP(w http.ResponseWriter, r *http.Request) {
@@ -166,22 +160,10 @@ func (s *Server) setupTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uri := totp.URI("Portolan", s.totpAccount(r), secret)
-	code, err := qr.Encode(uri, qr.M)
+	matrix, err := qrcode.Encode(uri)
 	if err != nil {
 		s.internalError(w, err)
 		return
-	}
-	matrix := qrMatrix{Size: code.Size, Rows: make([]string, code.Size)}
-	for y := range code.Size {
-		var row strings.Builder
-		for x := range code.Size {
-			if code.Black(x, y) {
-				row.WriteByte('1')
-			} else {
-				row.WriteByte('0')
-			}
-		}
-		matrix.Rows[y] = row.String()
 	}
 	token, active := r.Context().Value(sessionTokenContextKey{}).(string), r.Context().Value(sessionContextKey{}).(session)
 	active.pendingTOTP, active.pendingTOTPExpires = secret, time.Now().UTC().Add(pendingTOTPExpiry)
