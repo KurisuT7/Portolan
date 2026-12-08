@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, Pencil, Power, RefreshCw, Trash2 } from "lucide-react";
 import type { ApiForward, ApiForwardProbeHistory, ProbeHistoryRange } from "../lib/api";
 import { serverEndpoint } from "../lib/endpoints";
-import { forwardTarget, regionParts, routeState } from "../lib/fleet";
+import { forwardTarget, forwardUpdateInput, regionParts, routeState } from "../lib/fleet";
 import { milliseconds, parseTime, percent, relativeTime, timeLabel } from "../lib/format";
 import { buildQualityIncidents, formatProbeWindow, getProbePointWindow, hasLatency, probeFailureHint, probePointIssue, probeStatusLabel } from "../lib/quality";
 import { routeHref } from "../lib/routing";
@@ -24,11 +24,20 @@ const ranges: ReadonlyArray<{ value: ProbeHistoryRange; label: string }> = [
   { value: "7d", label: "7 天" },
 ];
 
+function laterTimestamp(a?: string, b?: string) {
+  if (!a) return b;
+  if (!b) return a;
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
 export function ForwardPage({ id }: { id: string }) {
   const { errors, index, now, refresh } = useFleet();
   const link = useNodeLink();
   const [dialog, setDialog] = useState<"edit" | "delete" | null>(null);
   const [probing, setProbing] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [resubmitted, setResubmitted] = useState<{ serverId: string; after: string } | null>(null);
   const [version, setVersion] = useState(0);
   const forward = index.forwards.get(id);
   if (!forward) {
@@ -45,7 +54,9 @@ export function ForwardPage({ id }: { id: string }) {
   const latest = index.probes.get(forward.id);
   const route = routeState(forward, index, !!(errors.probes || errors.forwards), now);
   const probe = route.probe;
-  const config = configurationState(index.config.get(forward.ingress_server_id), !!errors.config, now, forward.updated_at);
+  const configJob = index.config.get(forward.ingress_server_id);
+  const resubmittedAfter = resubmitted?.serverId === forward.ingress_server_id ? resubmitted.after : undefined;
+  const config = configurationState(configJob, !!errors.config, now, laterTimestamp(resubmittedAfter, forward.updated_at));
   const measurable = forward.enabled && forward.networks.includes("tcp");
   const failure = probe.tone === "bad" ? latest?.last_error : "";
 
@@ -64,6 +75,38 @@ export function ForwardPage({ id }: { id: string }) {
     }
   }
 
+  async function toggleEnabled() {
+    if (!forward) return;
+    setToggling(true);
+    try {
+      await api.updateForward(forward.id, forwardUpdateInput(forward, { enabled: !forward.enabled }));
+      toast(forward.enabled ? `已停用 ${forward.name}` : `已启用 ${forward.name}`);
+      await refresh();
+    } catch (error) {
+      toast(errorText(error), "bad");
+    } finally {
+      setToggling(false);
+    }
+  }
+
+  async function resync() {
+    if (!forward) return;
+    setSyncing(true);
+    try {
+      // The new receipt must be newer than the current one on the Panel's own clock.
+      const parsed = configJob ? Date.parse(configJob.created_at) : NaN;
+      const previous = Number.isFinite(parsed) ? parsed + 1 : 0;
+      await api.syncServer(forward.ingress_server_id);
+      setResubmitted({ serverId: forward.ingress_server_id, after: new Date(previous).toISOString() });
+      toast("已重新提交当前配置");
+      await refresh();
+    } catch (error) {
+      toast(errorText(error), "bad");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   return (
     <>
       <PageHeader
@@ -75,6 +118,10 @@ export function ForwardPage({ id }: { id: string }) {
           <>
             <button className="btn btn-primary" disabled={probing || !measurable} title={measurable ? undefined : forward.enabled ? "仅 UDP 的转发无法进行 TCP 检测" : "规则已停用"} onClick={probeNow}>
               {probing ? <Spinner size={15} /> : <Activity size={15} />}立即检测
+            </button>
+            <button className="btn" disabled={toggling || !!errors.forwards} onClick={toggleEnabled}>
+              {toggling ? <Spinner size={15} /> : <Power size={15} />}
+              {forward.enabled ? "停用" : "启用"}
             </button>
             <button className="btn" disabled={!!(errors.forwards || errors.servers || errors.nodes)} onClick={() => setDialog("edit")}><Pencil size={15} />编辑</button>
             <button className="btn btn-danger-quiet" disabled={!!errors.forwards} onClick={() => setDialog("delete")}><Trash2 size={15} />删除</button>
@@ -93,10 +140,16 @@ export function ForwardPage({ id }: { id: string }) {
           </div>
           <div className="route-end-foot">
             <Status tone={config.tone}>配置{config.label}</Status>
+            {config.tone !== "good" && (
+              <button type="button" className="btn btn-sm" disabled={syncing || !config.retry} onClick={resync}>
+                {syncing ? <Spinner size={14} /> : <RefreshCw size={14} />}重新同步
+              </button>
+            )}
             {route.stopped && <Status tone="bad">转发进程未运行 · {route.engineDetail}</Status>}
             {target.node && forward.enabled && endpoint && (
               <NodeLinkButton link={link} node={target.node} forward={forward} label="复制客户端链接" title="地址和端口已替换为此入口" />
             )}
+            {config.tone !== "good" && config.detail && <span className="route-end-config-detail sub">{config.detail}</span>}
           </div>
         </div>
         <div className={`route-wire tone-${probe.tone}`} aria-hidden="true">

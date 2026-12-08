@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attentionItems, buildIndex, fleetSummary, forwardTarget, regionParts, routeState, targetsServer } from "../app/lib/fleet.ts";
+import { attentionItems, buildIndex, fleetSummary, forwardTarget, forwardUpdateInput, regionParts, routeState, targetsServer } from "../app/lib/fleet.ts";
 import { parseTime, relativeTime } from "../app/lib/format.ts";
 import { chartScale, latencyRuns, probeState } from "../app/lib/quality.ts";
 import { parseRoute, routeHref } from "../app/lib/routing.ts";
@@ -240,4 +240,94 @@ test("Agent update state follows the reported version and the latest update job"
   assert.deepEqual(agentUpdateSummary(servers, "v0.3.0", jobs), { updatable: 2, reinstall: 1, updating: 1 });
   // A development panel has no release to offer.
   assert.deepEqual(agentUpdateState(servers[1], "dev", []), { kind: "current" });
+});
+
+test("forwardUpdateInput preserves each target kind and overrides enabled without leaking incompatible fields", () => {
+  const nodeForward = {
+    id: "f-node",
+    ingress_server_id: "srv-in",
+    name: "到节点",
+    listen_port: 20001,
+    networks: ["tcp", "udp"],
+    target_host: "203.0.113.2",
+    target_port: 30443,
+    target_server_id: "srv-out",
+    target_node_id: "node-1",
+    target_server_port: 443,
+    engine: "realm",
+    enabled: true,
+    created_at: fresh,
+    updated_at: fresh,
+  };
+  const nodePayload = forwardUpdateInput(nodeForward, { enabled: false });
+  assert.deepEqual(nodePayload, {
+    name: "到节点",
+    ingress_server_id: "srv-in",
+    listen_port: 20001,
+    networks: ["tcp", "udp"],
+    engine: "realm",
+    enabled: false,
+    target_node_id: "node-1",
+  });
+  assert.equal("target_server_id" in nodePayload, false);
+  assert.equal("target_server_port" in nodePayload, false);
+  assert.equal("target_host" in nodePayload, false);
+  assert.equal("target_port" in nodePayload, false);
+  nodePayload.networks.push("tcp");
+  assert.deepEqual(nodeForward.networks, ["tcp", "udp"]);
+
+  const serverForward = {
+    id: "f-srv",
+    ingress_server_id: "srv-in",
+    name: "到服务器端口",
+    listen_port: 20002,
+    networks: ["tcp"],
+    target_host: "203.0.113.3",
+    target_port: 30843,
+    target_server_id: "srv-out",
+    target_server_port: 8443,
+    engine: "sing-box",
+    enabled: false,
+  };
+  const serverPayload = forwardUpdateInput(serverForward, { enabled: true });
+  assert.deepEqual(serverPayload, {
+    name: "到服务器端口",
+    ingress_server_id: "srv-in",
+    listen_port: 20002,
+    networks: ["tcp"],
+    engine: "sing-box",
+    enabled: true,
+    target_server_id: "srv-out",
+    target_server_port: 8443,
+  });
+  assert.equal("target_node_id" in serverPayload, false);
+  assert.equal("target_host" in serverPayload, false);
+  assert.equal("target_port" in serverPayload, false);
+  assert.equal(forwardUpdateInput({ ...serverForward, target_server_port: undefined }).target_server_port, 30843);
+
+  const hostForward = {
+    id: "f-host",
+    ingress_server_id: "srv-in",
+    name: "到自定义地址",
+    listen_port: 20003,
+    networks: ["udp"],
+    target_host: "example.com",
+    target_port: 51820,
+    engine: "realm",
+    enabled: true,
+  };
+  const hostPayload = forwardUpdateInput(hostForward, { enabled: false });
+  assert.deepEqual(hostPayload, {
+    name: "到自定义地址",
+    ingress_server_id: "srv-in",
+    listen_port: 20003,
+    networks: ["udp"],
+    engine: "realm",
+    enabled: false,
+    target_host: "example.com",
+    target_port: 51820,
+  });
+  assert.equal("target_node_id" in hostPayload, false);
+  assert.equal("target_server_id" in hostPayload, false);
+  assert.equal("target_server_port" in hostPayload, false);
 });

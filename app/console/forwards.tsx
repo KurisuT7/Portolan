@@ -1,10 +1,10 @@
 "use client";
 
 import { Fragment, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUpDown, Check, Plus } from "lucide-react";
+import { ArrowRight, ArrowUpDown, Check, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { ApiError, type ApiForward, type ForwardInput } from "../lib/api";
 import { displayPort, serverEndpoint } from "../lib/endpoints";
-import { forwardTarget, regionParts, routeState } from "../lib/fleet";
+import { forwardTarget, forwardUpdateInput, regionParts, routeState } from "../lib/fleet";
 import { byteLength, milliseconds, percent } from "../lib/format";
 import { natPortHint } from "../lib/nat";
 import { formatNodeOption, groupNodesByServer } from "../lib/nodes";
@@ -17,7 +17,7 @@ import { useHistory } from "./history";
 import { navigate } from "./hooks";
 import { NodeLinkButton, useNodeLink } from "./nodes";
 import { SortableGrid } from "./sortable";
-import { Address, Badge, CopyButton, Dialog, Empty, ErrorText, Field, PageHeader, SearchInput, Segmented, Sparkline, Spinner, Status, toast, type Tone } from "./ui";
+import { Address, Badge, ConfirmDelete, CopyButton, Dialog, Empty, ErrorText, Field, PageHeader, SearchInput, Segmented, Sparkline, Spinner, Status, toast, type Tone } from "./ui";
 
 export const engineLabels: Record<ApiForward["engine"], string> = { "sing-box": "sing-box", realm: "Realm" };
 
@@ -82,32 +82,69 @@ export function ForwardsPage({ server }: { server?: string }) {
   );
 }
 
+function laterTimestamp(a?: string, b?: string) {
+  if (!a) return b;
+  if (!b) return a;
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
 // onMove makes the grid sortable; cards move while sorting is on.
 export function RouteGrid({ forwards, sorting = false, onMove }: { forwards: ApiForward[]; sorting?: boolean; onMove?: (active: string, over: string) => void }) {
+  const { refresh } = useFleet();
   const link = useNodeLink();
+  const [editing, setEditing] = useState<ApiForward | null>(null);
+  const [removing, setRemoving] = useState<ApiForward | null>(null);
   return (
     <>
       {onMove ? (
         <SortableGrid className="route-grid" items={forwards} sorting={sorting} onMove={onMove}>
-          {(forward) => <RouteCard forward={forward} link={link} />}
+          {(forward) => <RouteCard forward={forward} link={link} onEdit={setEditing} onDelete={setRemoving} />}
         </SortableGrid>
       ) : (
-        <div className="route-grid">{forwards.map((forward) => <RouteCard key={forward.id} forward={forward} link={link} />)}</div>
+        <div className="route-grid">
+          {forwards.map((forward) => <RouteCard key={forward.id} forward={forward} link={link} onEdit={setEditing} onDelete={setRemoving} />)}
+        </div>
       )}
       {link.dialog}
+      {editing && <ForwardForm initial={editing} onClose={() => setEditing(null)} />}
+      {removing && (
+        <ConfirmDelete
+          title="删除转发"
+          name={removing.name}
+          description="入口 Agent 应用后停止监听该端口，目标节点不受影响。"
+          onClose={() => setRemoving(null)}
+          onConfirm={async () => {
+            await api.deleteForward(removing.id);
+            toast(`已删除 ${removing.name}`);
+            await refresh();
+          }}
+        />
+      )}
     </>
   );
 }
 
-function RouteCard({ forward, link }: { forward: ApiForward; link: ReturnType<typeof useNodeLink> }) {
-  const { errors, index, now } = useFleet();
+function RouteCard({ forward, link, onEdit, onDelete }: {
+  forward: ApiForward;
+  link: ReturnType<typeof useNodeLink>;
+  onEdit: (forward: ApiForward) => void;
+  onDelete: (forward: ApiForward) => void;
+}) {
+  const { errors, index, now, refresh } = useFleet();
+  const [toggling, setToggling] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [resubmitted, setResubmitted] = useState<{ serverId: string; after: string } | null>(null);
   const history = useHistory(forward.id);
   const ingress = index.servers.get(forward.ingress_server_id);
   const endpoint = serverEndpoint(ingress, forward.listen_port);
   const target = forwardTarget(forward, index);
   const route = routeState(forward, index, !!(errors.probes || errors.forwards), now);
   const probe = route.probe;
-  const config = configurationState(index.config.get(forward.ingress_server_id), !!errors.config, now, forward.updated_at);
+  const configJob = index.config.get(forward.ingress_server_id);
+  const resubmittedAfter = resubmitted?.serverId === forward.ingress_server_id ? resubmitted.after : undefined;
+  const config = configurationState(configJob, !!errors.config, now, laterTimestamp(resubmittedAfter, forward.updated_at));
+  const showConfig = config.tone === "bad" || (config.tone === "warn" && config.label !== "等待状态确认");
+  const canRecoverConfig = config.tone === "bad" || (config.tone === "warn" && config.retry);
   const measured = probe.tone !== "neutral";
   const latency = !route.stopped && measured && probe.tone !== "bad" ? index.probes.get(forward.id)!.latency_ms : null;
   const summary = history?.summary;
@@ -117,6 +154,37 @@ function RouteCard({ forward, link }: { forward: ApiForward; link: ReturnType<ty
     ...(summary && summary.availability_percent != null ? [`24h 均值 ${milliseconds(summary.avg_latency_ms)}`, `失败率 ${percent(summary.loss_percent)}`] : []),
     ...(!errors.traffic && portsCounted(server) ? [`${cycleWord(server)} ${formatBytes(traffic ? totalBytes(traffic) : 0)}`] : []),
   ];
+
+  async function toggleEnabled() {
+    setToggling(true);
+    try {
+      await api.updateForward(forward.id, forwardUpdateInput(forward, { enabled: !forward.enabled }));
+      toast(forward.enabled ? `已停用 ${forward.name}` : `已启用 ${forward.name}`);
+      await refresh();
+    } catch (failure) {
+      toast(errorText(failure), "bad");
+    } finally {
+      setToggling(false);
+    }
+  }
+
+  async function resync() {
+    setSyncing(true);
+    try {
+      // The new receipt must be newer than the current one on the Panel's own clock.
+      const parsed = configJob ? Date.parse(configJob.created_at) : NaN;
+      const previous = Number.isFinite(parsed) ? parsed + 1 : 0;
+      await api.syncServer(forward.ingress_server_id);
+      setResubmitted({ serverId: forward.ingress_server_id, after: new Date(previous).toISOString() });
+      toast("已重新提交当前配置");
+      await refresh();
+    } catch (failure) {
+      toast(errorText(failure), "bad");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   return (
     <article className={`route-card tone-${route.tone}${forward.enabled ? "" : " is-off"}`}>
       <div className="route-card-head">
@@ -145,12 +213,61 @@ function RouteCard({ forward, link }: { forward: ApiForward; link: ReturnType<ty
           {endpoint ? <Address value={endpoint} /> : <span className="mono">{`地址待识别 · :${forward.listen_port}`}</span>}
           {endpoint && <CopyButton value={endpoint} label="复制入口地址" />}
         </span>
-        {target.node && forward.enabled && endpoint && (
-          <NodeLinkButton link={link} node={target.node} forward={forward} label="客户端链接" title="复制客户端链接，地址和端口已替换为此入口" />
-        )}
+        <div className="route-card-actions">
+          {target.node && forward.enabled && endpoint && (
+            <NodeLinkButton link={link} node={target.node} forward={forward} label="客户端链接" title="复制客户端链接，地址和端口已替换为此入口" />
+          )}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={forward.enabled}
+            aria-label={`${forward.enabled ? "停用" : "启用"} ${forward.name}`}
+            title={forward.enabled ? "停用转发" : "启用转发"}
+            className="switch"
+            disabled={toggling || !!errors.forwards}
+            onClick={toggleEnabled}
+          >
+            <span aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            aria-label={`编辑 ${forward.name}`}
+            title="编辑"
+            disabled={!!(errors.forwards || errors.servers || errors.nodes)}
+            onClick={() => onEdit(forward)}
+          >
+            <Pencil size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm icon-btn-danger"
+            aria-label={`删除 ${forward.name}`}
+            title="删除"
+            disabled={!!errors.forwards}
+            onClick={() => onDelete(forward)}
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
       </div>
-      {(config.tone === "bad" || (config.tone === "warn" && config.label !== "等待状态确认")) && (
-        <Status tone={config.tone}>入口配置{config.label}</Status>
+      {showConfig && (
+        <div className={`route-card-config tone-${config.tone}`}>
+          <div className="route-card-config-row">
+            <Status tone={config.tone}>入口配置{config.label}</Status>
+            {canRecoverConfig && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={syncing || !config.retry || !!errors.forwards}
+                onClick={resync}
+              >
+                {syncing ? <Spinner size={13} /> : <RefreshCw size={13} />}重新同步
+              </button>
+            )}
+          </div>
+          {canRecoverConfig && config.detail && <p className="route-card-config-detail">{config.detail}</p>}
+        </div>
       )}
     </article>
   );
@@ -210,7 +327,14 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
     setBusy(true);
     setError("");
     try {
-      const result = initial ? await api.updateForward(initial.id, payload) : await api.createForward(payload);
+      if (initial) {
+        await api.updateForward(initial.id, payload);
+        await refresh();
+        toast("已保存");
+        onClose();
+        return;
+      }
+      const result = await api.createForward(payload);
       setSaved(result);
       await refresh();
     } catch (failure) {
@@ -229,9 +353,8 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   if (saved) {
     const endpoint = serverEndpoint(index.servers.get(saved.ingress_server_id), saved.listen_port);
     const ingressConfig = configurationState(index.config.get(saved.ingress_server_id), !!errors.config, now, saved.updated_at);
-    const previousConfig = moved && initial ? configurationState(index.config.get(initial.ingress_server_id), !!errors.config, now, saved.updated_at) : null;
     return (
-      <Dialog title={initial ? "已保存" : "转发已创建"} onClose={onClose}>
+      <Dialog title="转发已创建" onClose={onClose}>
         <div className="dialog-body">
           <div className="saved"><Check size={18} aria-hidden="true" /><strong>{saved.name}</strong></div>
           {endpoint && saved.enabled && (
@@ -245,16 +368,10 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
               <dt>{index.servers.get(saved.ingress_server_id)?.name ?? "入口"}</dt>
               <dd><Status tone={ingressConfig.tone}>{ingressConfig.label}</Status></dd>
             </div>
-            {previousConfig && initial && (
-              <div>
-                <dt>{index.servers.get(initial.ingress_server_id)?.name ?? "原入口"}（移除旧规则）</dt>
-                <dd><Status tone={previousConfig.tone}>{previousConfig.label}</Status></dd>
-              </div>
-            )}
           </dl>
         </div>
         <div className="dialog-footer">
-          {!initial && <button className="btn" onClick={() => { onClose(); navigate({ page: "forward", id: saved.id }); }}>查看详情</button>}
+          <button className="btn" onClick={() => { onClose(); navigate({ page: "forward", id: saved.id }); }}>查看详情</button>
           <button className="btn btn-primary" onClick={onClose}>完成</button>
         </div>
       </Dialog>

@@ -1,4 +1,4 @@
-import type { ApiCores, ApiForward, ApiForwardProbe, ApiJob, ApiNode, ApiServer, ApiTraffic } from "./api";
+import type { ApiCores, ApiForward, ApiForwardProbe, ApiJob, ApiNode, ApiServer, ApiTraffic, ForwardInput } from "./api";
 import { agentUpdateState } from "./agent.ts";
 import { coreLabels, coreNames, serverCoreState } from "./cores.ts";
 import { formatEndpoint } from "./endpoints.ts";
@@ -55,6 +55,25 @@ export function forwardTarget(forward: ApiForward, index: FleetIndex) {
     title: node?.name || server?.name || forward.target_host,
     kind: node ? protocolLabels[node.protocol] : server ? "服务器端口" : "自定义地址",
     endpoint: formatEndpoint(forward.target_host, forward.target_port),
+  };
+}
+
+export function forwardUpdateInput(forward: ApiForward, patch: Partial<ForwardInput> = {}): ForwardInput {
+  const target: Pick<ForwardInput, "target_node_id" | "target_server_id" | "target_server_port" | "target_host" | "target_port"> =
+    forward.target_node_id
+      ? { target_node_id: forward.target_node_id }
+      : forward.target_server_id
+        ? { target_server_id: forward.target_server_id, target_server_port: forward.target_server_port || forward.target_port }
+        : { target_host: forward.target_host, target_port: forward.target_port };
+  return {
+    name: forward.name,
+    ingress_server_id: forward.ingress_server_id,
+    listen_port: forward.listen_port,
+    networks: [...forward.networks],
+    engine: forward.engine,
+    enabled: forward.enabled,
+    ...target,
+    ...patch,
   };
 }
 

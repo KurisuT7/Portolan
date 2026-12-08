@@ -174,6 +174,37 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; font-variant-num
 .icon-btn-sm { width: 26px; height: 26px; border-radius: 7px; }
 .icon-btn-danger:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad); }
 
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 18px;
+  padding: 2px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--tint);
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.switch > span {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.15s, background-color 0.15s;
+}
+.switch[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.switch[aria-checked="true"] > span {
+  transform: translateX(14px);
+  background: var(--accent-ink);
+}
+
 input:not([type="checkbox"]),
 select {
   width: 100%;
@@ -574,15 +605,24 @@ kbd { padding: 1px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--li
 
 .route-card-foot,
 .server-card-foot { align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
-/* The client link button keeps its place on the right; a long address wraps beside it. */
-.route-card-foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+/* Card actions stay clickable above the full-card link and wrap cleanly on narrow screens. */
+.route-card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; }
 .route-card-foot .btn { white-space: nowrap; }
+.route-card-actions { position: relative; z-index: 1; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; max-width: 100%; }
+.route-card-actions .switch { margin: 0 2px; }
 .server-card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; }
 .route-card-foot .mono { color: var(--text); font-size: 12.5px; }
 .route-card-foot .btn,
+.route-card-foot .icon-btn,
+.route-card-foot .switch,
 .server-card .copyable,
-.route-card > .status { position: relative; z-index: 1; }
+.route-card > .status,
+.route-card-config { position: relative; z-index: 1; }
 .route-card > .status { font-size: 12.5px; }
+.route-card-config { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.route-card-config-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; }
+.route-card-config-row .status { font-size: 12.5px; }
+.route-card-config-detail { color: var(--text-2); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .server-card-foot { color: var(--text-3); font-size: 12.5px; }
 
 .server-card .watermark { position: absolute; right: -6px; bottom: -26px; color: var(--watermark); font: 800 104px/1 var(--mono); letter-spacing: -0.06em; pointer-events: none; }
@@ -677,6 +717,7 @@ kbd { padding: 1px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--li
 .endpoint-hero { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .endpoint-hero .mono { color: var(--text); font-size: 17px; font-weight: 500; overflow-wrap: anywhere; }
 .route-end-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.route-end-config-detail { flex-basis: 100%; line-height: 1.5; overflow-wrap: anywhere; }
 /* The latency sits in the middle of the line from the entrance to the target. */
 .route-wire { position: relative; display: grid; place-items: center; color: var(--tone); }
 .route-wire.tone-neutral { color: var(--text-3); }
