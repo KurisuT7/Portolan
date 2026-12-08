@@ -162,23 +162,49 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   const { data, errors, index, now, refresh } = useFleet();
   const firstIngress = initial?.ingress_server_id || ingressId || data.servers[0]?.id || "";
   const remoteNodes = data.nodes.filter((node) => node.server_id !== firstIngress);
-  const [ingress, setIngress] = useState(firstIngress);
-  const [name, setName] = useState(initial?.name ?? "");
-  const [port, setPort] = useState(initial ? String(initial.listen_port) : "");
-  const [kind, setKind] = useState<TargetKind>(initial ? (initial.target_node_id ? "node" : initial.target_server_id ? "server" : "host") : data.nodes.length ? "node" : "host");
-  const [targetNode, setTargetNode] = useState(initial?.target_node_id || (remoteNodes.find((node) => node.managed) ?? remoteNodes[0] ?? data.nodes[0])?.id || "");
-  const [targetServer, setTargetServer] = useState(initial?.target_server_id || (data.servers.find((server) => server.id !== firstIngress) ?? data.servers[0])?.id || "");
-  const [host, setHost] = useState(initial && !initial.target_node_id && !initial.target_server_id ? initial.target_host : "");
-  // A server target names the host port on that server; a custom address the port to dial.
-  const [targetPort, setTargetPort] = useState(initial && !initial.target_node_id
-    ? String(initial.target_server_id ? initial.target_server_port || initial.target_port : initial.target_port) : "");
-  const [networks, setNetworks] = useState<ApiForward["networks"]>(initial?.networks ?? ["tcp", "udp"]);
-  const [engine, setEngine] = useState<ApiForward["engine"]>(initial?.engine ?? "realm");
-  const [enabled, setEnabled] = useState(initial?.enabled ?? true);
+  const [initialValues] = useState(() => ({
+    ingress: firstIngress,
+    name: initial?.name ?? "",
+    port: initial ? String(initial.listen_port) : "",
+    kind: (initial ? (initial.target_node_id ? "node" : initial.target_server_id ? "server" : "host") : data.nodes.length ? "node" : "host") as TargetKind,
+    targetNode: initial?.target_node_id || (remoteNodes.find((node) => node.managed) ?? remoteNodes[0] ?? data.nodes[0])?.id || "",
+    targetServer: initial?.target_server_id || (data.servers.find((server) => server.id !== firstIngress) ?? data.servers[0])?.id || "",
+    host: initial && !initial.target_node_id && !initial.target_server_id ? initial.target_host : "",
+    // A server target names the host port on that server; a custom address the port to dial.
+    targetPort: initial && !initial.target_node_id
+      ? String(initial.target_server_id ? initial.target_server_port || initial.target_port : initial.target_port) : "",
+    networks: initial?.networks ?? (["tcp", "udp"] as ApiForward["networks"]),
+    engine: (initial?.engine ?? "realm") as ApiForward["engine"],
+    enabled: initial?.enabled ?? true,
+  }));
+  const [ingress, setIngress] = useState(initialValues.ingress);
+  const [name, setName] = useState(initialValues.name);
+  const [port, setPort] = useState(initialValues.port);
+  const [kind, setKind] = useState<TargetKind>(initialValues.kind);
+  const [targetNode, setTargetNode] = useState(initialValues.targetNode);
+  const [targetServer, setTargetServer] = useState(initialValues.targetServer);
+  const [host, setHost] = useState(initialValues.host);
+  const [targetPort, setTargetPort] = useState(initialValues.targetPort);
+  const [networks, setNetworks] = useState<ApiForward["networks"]>(initialValues.networks);
+  const [engine, setEngine] = useState<ApiForward["engine"]>(initialValues.engine);
+  const [enabled, setEnabled] = useState(initialValues.enabled);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<ApiForward | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  const dirty = !uncertain && (
+    ingress !== initialValues.ingress
+    || name !== initialValues.name
+    || port !== initialValues.port
+    || kind !== initialValues.kind
+    || targetNode !== initialValues.targetNode
+    || targetServer !== initialValues.targetServer
+    || host !== initialValues.host
+    || targetPort !== initialValues.targetPort
+    || networks.join(",") !== initialValues.networks.join(",")
+    || engine !== initialValues.engine
+    || enabled !== initialValues.enabled
+  );
   const groups = groupNodesByServer(data.nodes, data.servers);
   const ingressName = index.servers.get(ingress)?.name ?? "入口";
   const targetName = kind === "node" ? index.nodes.get(targetNode)?.name : kind === "server" ? index.servers.get(targetServer)?.name : host.trim();
@@ -262,7 +288,7 @@ export function ForwardForm({ initial, ingressId, onClose }: { initial?: ApiForw
   }
 
   return (
-    <Dialog title={initial ? "编辑转发" : "添加转发"} onClose={onClose} busy={busy} wide>
+    <Dialog title={initial ? "编辑转发" : "添加转发"} onClose={onClose} busy={busy} wide dirty={dirty}>
       <form onSubmit={submit}>
         <fieldset className="dialog-body form" disabled={busy || uncertain}>
           <div className="form-grid">

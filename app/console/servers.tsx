@@ -6,7 +6,7 @@ import { agentUpdateState, agentUpdateSummary } from "../lib/agent";
 import type { ApiServer, CreateServerResponse } from "../lib/api";
 import { displayPort, serverHost } from "../lib/endpoints";
 import { describeMapping, mappedPortCount, mappingRows, parseMappingRows, type MappingRow } from "../lib/nat";
-import { regionParts, targetsServer } from "../lib/fleet";
+import { forwardTarget, regionParts, targetsServer } from "../lib/fleet";
 import { relativeTime, timeLabel } from "../lib/format";
 import { moveWithin } from "../lib/order";
 import { routeHref } from "../lib/routing";
@@ -240,6 +240,12 @@ export function ServerPage({ id }: { id: string }) {
             ? `仍有 ${incoming.length} 条其他服务器的转发指向这台服务器。先修改或删除这些转发，才能删除服务器。`
             : `将从面板移除这台服务器、${nodes.length} 个节点和 ${outgoing.length} 条入口转发，并撤销 Agent 凭据。服务器上已运行的服务不会被停止。`}
           disabled={incoming.length > 0}
+          blockers={incoming.map((forward) => ({
+            id: forward.id,
+            label: forward.name,
+            detail: `${index.servers.get(forward.ingress_server_id)?.name ?? "未知服务器"} → ${forwardTarget(forward, index).title}`,
+            href: routeHref({ page: "forward", id: forward.id }),
+          }))}
           onClose={() => setDialog(null)}
           onConfirm={async () => {
             await api.deleteServer(server.id);
@@ -485,10 +491,10 @@ function NatPortsField({ rows, onChange, ipv6 }: { rows: MappingRow[]; onChange:
           {rows.map((row, index) => (
             <Fragment key={index}>
               <input aria-label={`第 ${index + 1} 段公网端口`} value={row.public} onChange={(event) => update(index, { public: event.target.value })}
-                placeholder="30001-30020" inputMode="numeric" spellCheck={false} />
+                placeholder="30001-30020" inputMode="text" spellCheck={false} />
               <ArrowRight size={14} aria-hidden="true" />
               <input aria-label={`第 ${index + 1} 段本机端口`} value={row.host} onChange={(event) => update(index, { host: event.target.value })}
-                placeholder="与公网相同" inputMode="numeric" spellCheck={false} />
+                placeholder="与公网相同" inputMode="text" spellCheck={false} />
               <button type="button" className="icon-btn icon-btn-sm icon-btn-danger" aria-label={`删除第 ${index + 1} 段`} title="删除"
                 onClick={() => onChange(rows.filter((_, position) => position !== index))}>
                 <X size={14} />
@@ -500,10 +506,15 @@ function NatPortsField({ rows, onChange, ipv6 }: { rows: MappingRow[]; onChange:
       <button type="button" className="btn btn-sm nat-add" onClick={() => onChange([...rows, { public: "", host: "" }])}>
         <Plus size={14} />添加端口段
       </button>
+      <span className="field-hint">支持单端口或连字符范围，例如 30001-30020。手机键盘可直接输入连字符。</span>
       <span className="field-hint">共享公网 IPv4 的机器按服务商给的端口映射填写，节点和转发只使用映射内的端口。不填表示所有端口都能直接访问。</span>
       {ipv6 && rows.some((row) => row.public.trim()) && <p className="inline-warn">连接地址是 IPv6，导出的链接直接用本机端口，不经过端口映射。</p>}
     </div>
   );
+}
+
+function sameNatRows(left: MappingRow[], right: MappingRow[]) {
+  return left.length === right.length && left.every((row, index) => row.public === right[index].public && row.host === right[index].host);
 }
 
 export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: () => void }) {
@@ -511,8 +522,24 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [enrollment, setEnrollment] = useState<CreateServerResponse | null>(null);
-  const [address, setAddress] = useState(server?.address ?? "");
-  const [natRows, setNatRows] = useState<MappingRow[]>(() => mappingRows(server?.nat_ports));
+  const [initialValues] = useState(() => ({
+    name: server?.name ?? "",
+    address: server?.address ?? "",
+    region: server?.region ?? "",
+    trafficResetDay: String(server?.traffic_reset_day ?? 1),
+    natRows: mappingRows(server?.nat_ports),
+  }));
+  const [name, setName] = useState(initialValues.name);
+  const [address, setAddress] = useState(initialValues.address);
+  const [region, setRegion] = useState(initialValues.region);
+  const [trafficResetDay, setTrafficResetDay] = useState(initialValues.trafficResetDay);
+  const [natRows, setNatRows] = useState<MappingRow[]>(() => initialValues.natRows);
+  const dirty = name !== initialValues.name || (!!server && (
+    address !== initialValues.address
+    || region !== initialValues.region
+    || trafficResetDay !== initialValues.trafficResetDay
+    || !sameNatRows(natRows, initialValues.natRows)
+  ));
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -555,11 +582,11 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
     );
   }
   return (
-    <Dialog title={server ? "编辑服务器" : "添加服务器"} onClose={onClose} busy={busy}>
+    <Dialog title={server ? "编辑服务器" : "添加服务器"} onClose={onClose} busy={busy} dirty={dirty}>
       <form onSubmit={submit}>
         <fieldset className="dialog-body form" disabled={busy}>
           <Field label="名称">
-            <input name="name" defaultValue={server?.name} required maxLength={96} autoFocus placeholder="例如 东京 IIJ" />
+            <input name="name" value={name} onChange={(event) => setName(event.target.value)} required maxLength={96} autoFocus placeholder="例如 东京 IIJ" />
           </Field>
           {server && (
             <>
@@ -568,10 +595,10 @@ export function ServerForm({ server, onClose }: { server?: ApiServer; onClose: (
               </Field>
               <NatPortsField rows={natRows} onChange={setNatRows} ipv6={serverHost({ ...server, address }).includes(":")} />
               <Field label="地区" hint="国家代码在前，例如 JP 东京">
-                <input name="region" defaultValue={server.region} />
+                <input name="region" value={region} onChange={(event) => setRegion(event.target.value)} />
               </Field>
               <Field label="流量重置日" hint="与服务商重置流量的日期一致，当天 0 点开始新的统计周期。没有这一天的月份在月末重置。">
-                <select name="traffic_reset_day" defaultValue={server.traffic_reset_day}>
+                <select name="traffic_reset_day" value={trafficResetDay} onChange={(event) => setTrafficResetDay(event.target.value)}>
                   {Array.from({ length: 31 }, (_, index) => index + 1).map((day) => (
                     <option key={day} value={day}>{day === 1 ? "每月 1 日（自然月）" : `每月 ${day} 日`}</option>
                   ))}

@@ -31,6 +31,7 @@
   --good: #c6f432;
   --good-soft: rgb(198 244 50 / 0.1);
   --warn: #ffa43a;
+  --warn-ink: #0b0d02;
   --warn-soft: rgb(255 164 58 / 0.11);
   --bad: #ff5c62;
   --bad-soft: rgb(255 92 98 / 0.11);
@@ -75,6 +76,7 @@
   --good: #4a7d00;
   --good-soft: rgb(122 184 0 / 0.13);
   --warn: #b45309;
+  --warn-ink: #ffffff;
   --warn-soft: rgb(217 119 6 / 0.12);
   --bad: #d92626;
   --bad-soft: rgb(220 38 38 / 0.09);
@@ -154,6 +156,8 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; font-variant-num
 .btn-primary:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); filter: brightness(1.08); }
 .btn-danger { border-color: var(--bad); background: var(--bad); color: #fff; }
 .btn-danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad); filter: brightness(1.08); }
+.btn-warn { border-color: var(--warn); background: var(--warn); color: var(--warn-ink); font-weight: 600; }
+.btn-warn:hover:not(:disabled) { border-color: var(--warn); background: var(--warn); filter: brightness(1.08); }
 .btn-danger-quiet { color: var(--bad); }
 .btn-danger-quiet:hover:not(:disabled) { border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: var(--bad-soft); }
 .btn-sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; }
@@ -782,10 +786,8 @@ kbd { padding: 1px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--li
 .dialog-wide { width: min(720px, calc(100vw - 32px)); }
 .dialog::backdrop,
 .palette::backdrop { background: var(--backdrop); backdrop-filter: blur(4px); }
+.dialog-top { position: sticky; top: 0; z-index: 2; background: var(--raised); }
 .dialog-header {
-  position: sticky;
-  top: 0;
-  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -795,8 +797,29 @@ kbd { padding: 1px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--li
   background: var(--raised);
 }
 .dialog-header h2 { font-size: 16px; font-weight: 650; }
+.dialog-discard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 22px;
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
+  background: color-mix(in srgb, var(--warn) 14%, var(--raised));
+  color: var(--warn);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.dialog-discard-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .dialog-body { display: grid; gap: 18px; min-width: 0; padding: 22px; font-size: 13.5px; }
-.dialog-footer { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); background: var(--raised-2); }
+.dialog-footer { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); background: var(--raised-2); }
+.delete-blockers { display: grid; border: 1px solid var(--line); border-radius: 14px; background: var(--card); list-style: none; overflow: hidden; }
+.delete-blockers li + li { border-top: 1px solid var(--line); }
+.delete-blockers a { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; transition: background-color 0.15s; }
+.delete-blockers a:hover { background: var(--card-2); }
+.delete-blocker-copy { display: grid; gap: 2px; min-width: 0; }
+.delete-blocker-copy strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.delete-blockers svg { flex-shrink: 0; color: var(--text-3); }
 
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .form { display: grid; gap: 18px; }
@@ -805,6 +828,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .field-label { color: var(--text-2); font-size: 12.5px; font-weight: 500; }
 .field-hint { color: var(--text-3); font-size: 12px; line-height: 1.5; }
 .nat-rows { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.nat-rows input { font-family: var(--mono); font-size: 13px; }
 .nat-rows > svg { color: var(--text-3); }
 .nat-head { color: var(--text-3); font-size: 12px; }
 .nat-add { justify-self: start; }
@@ -966,6 +990,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   .dialog,
   .dialog-wide { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); border-radius: 18px; }
   .dialog-body { padding: 18px 16px; }
+  .dialog-discard { padding: 10px 16px; }
   .dialog-footer { padding: 12px 16px; }
   .form-grid,
   .node-draft-grid { grid-template-columns: minmax(0, 1fr); }

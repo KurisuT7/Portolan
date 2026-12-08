@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Copy, LoaderCircle, Search, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Copy, LoaderCircle, Search, X } from "lucide-react";
 import type { ApiForwardProbeHistoryPoint, ApiNode } from "../lib/api";
 import { protocolShort } from "../lib/nodes";
 import { hasLatency } from "../lib/quality";
@@ -125,19 +125,43 @@ export function Section({ title, count, actions, children }: { title: string; co
   );
 }
 
-export function Dialog({ title, onClose, busy = false, wide = false, children }: {
+const dialogBodyInteractiveSelector = [
+  'input:not([type="hidden"]):not(:disabled)',
+  'select:not(:disabled)',
+  'textarea:not(:disabled)',
+  'button:not(:disabled)',
+  'a[href]',
+  'summary',
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+export function Dialog({ title, onClose, busy = false, wide = false, dirty = false, children }: {
   title: string;
   onClose: () => void;
   busy?: boolean;
   wide?: boolean;
+  dirty?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const keepEditingRef = useRef<HTMLButtonElement>(null);
+  const resumeFocusRef = useRef<HTMLElement | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const titleId = useId();
+  const confirmingDiscard = confirmDiscard && dirty && !busy;
+
   useEffect(() => {
     const dialog = ref.current!;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prefocused = active && dialog.contains(active) ? active : null;
+    const opener = active && !dialog.contains(active) ? active : null;
     dialog.showModal();
+    if (!dialog.querySelector("[autofocus]")) {
+      const target = prefocused
+        ?? dialog.querySelector<HTMLElement>(`.dialog-body :is(${dialogBodyInteractiveSelector})`)
+        ?? dialog.querySelector<HTMLElement>(".dialog-footer button:not(:disabled)");
+      target?.focus();
+    }
     return () => {
       dialog.close();
       opener?.focus();
@@ -146,6 +170,33 @@ export function Dialog({ title, onClose, busy = false, wide = false, children }:
   useEffect(() => {
     ref.current?.scrollTo(0, 0);
   }, [title]);
+  useEffect(() => {
+    if (confirmingDiscard) keepEditingRef.current?.focus();
+  }, [confirmingDiscard]);
+
+  function requestClose() {
+    if (busy) return;
+    if (dirty) {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (active && ref.current?.contains(active) && !active.closest(".dialog-discard")) {
+        resumeFocusRef.current = active;
+      }
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  }
+
+  function keepEditing() {
+    setConfirmDiscard(false);
+    const target = resumeFocusRef.current?.isConnected ? resumeFocusRef.current : null;
+    if (target) {
+      target.focus();
+      return;
+    }
+    ref.current?.querySelector<HTMLElement>(`.dialog-body :is(${dialogBodyInteractiveSelector})`)?.focus();
+  }
+
   return (
     <dialog
       ref={ref}
@@ -153,25 +204,39 @@ export function Dialog({ title, onClose, busy = false, wide = false, children }:
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) onClose();
+        requestClose();
       }}
     >
-      <div className="dialog-header">
-        <h2 id={titleId}>{title}</h2>
-        <button type="button" className="icon-btn" aria-label="关闭" disabled={busy} onClick={onClose}>
-          <X size={18} />
-        </button>
+      <div className="dialog-top">
+        <div className="dialog-header">
+          <h2 id={titleId}>{title}</h2>
+          <button type="button" className="icon-btn" aria-label="关闭" disabled={busy} onClick={requestClose}>
+            <X size={18} />
+          </button>
+        </div>
+        {confirmingDiscard && (
+          <div className="dialog-discard" role="alert">
+            <span>有未保存的更改，确定放弃？</span>
+            <div className="dialog-discard-actions">
+              <button ref={keepEditingRef} type="button" className="btn btn-sm" onClick={keepEditing}>继续编辑</button>
+              <button type="button" className="btn btn-sm btn-warn" onClick={onClose}>放弃更改</button>
+            </div>
+          </div>
+        )}
       </div>
       {children}
     </dialog>
   );
 }
 
-export function ConfirmDelete({ title, name, description, disabled = false, onConfirm, onClose }: {
+export type DeleteBlocker = { id: string; label: string; detail?: string; href: string };
+
+export function ConfirmDelete({ title, name, description, disabled = false, blockers, onConfirm, onClose }: {
   title: string;
   name: string;
   description: ReactNode;
   disabled?: boolean;
+  blockers?: DeleteBlocker[];
   onConfirm: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -195,6 +260,21 @@ export function ConfirmDelete({ title, name, description, disabled = false, onCo
           删除「<strong>{name}</strong>」？
         </p>
         <p className="muted">{description}</p>
+        {blockers && blockers.length > 0 && (
+          <ul className="delete-blockers">
+            {blockers.map((blocker) => (
+              <li key={blocker.id}>
+                <a href={blocker.href} onClick={onClose}>
+                  <span className="delete-blocker-copy">
+                    <strong>{blocker.label}</strong>
+                    {blocker.detail && blocker.detail !== blocker.label && <span className="sub">{blocker.detail}</span>}
+                  </span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
         <ErrorText>{error}</ErrorText>
       </div>
       <div className="dialog-footer">

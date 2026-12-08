@@ -193,7 +193,7 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
     }
   }
   const groups = grouped ? groupNodesByServer(nodes, data.servers) : [{ serverId: "", serverName: "", nodes }];
-  const dependents = (node: ApiNode) => data.forwards.filter((forward) => forward.target_node_id === node.id).length;
+  const dependentForwards = removing ? data.forwards.filter((forward) => forward.target_node_id === removing.id) : [];
   return (
     <>
       <div className="stack-list">
@@ -263,8 +263,14 @@ export function NodeList({ nodes, grouped = false }: { nodes: ApiNode[]; grouped
         <ConfirmDelete
           title="删除节点"
           name={removing.name}
-          description={dependents(removing) ? `仍有 ${dependents(removing)} 条转发指向它。先修改或删除这些转发，才能删除节点。` : "Agent 会从服务器上移除这个节点。"}
-          disabled={dependents(removing) > 0}
+          description={dependentForwards.length ? `仍有 ${dependentForwards.length} 条转发指向它。先修改或删除这些转发，才能删除节点。` : "Agent 会从服务器上移除这个节点。"}
+          disabled={dependentForwards.length > 0}
+          blockers={dependentForwards.map((forward) => ({
+            id: forward.id,
+            label: forward.name,
+            detail: `${index.servers.get(forward.ingress_server_id)?.name ?? "未知服务器"} → ${removing.name}`,
+            href: routeHref({ page: "forward", id: forward.id }),
+          }))}
           onClose={() => setRemoving(null)}
           onConfirm={async () => {
             await api.deleteNode(removing.id);
@@ -425,17 +431,44 @@ function NodeDraftFields({ draft, drafts, index, server, editing, onChange }: {
   );
 }
 
+function sameNodeDraft(left: NodeDraft, right: NodeDraft) {
+  return (
+    left.protocol === right.protocol
+    && left.name === right.name
+    && left.port === right.port
+    && left.handshake === right.handshake
+    && left.handshakePort === right.handshakePort
+    && left.transport === right.transport
+    && left.flow === right.flow
+    && left.serviceName === right.serviceName
+    && left.method === right.method
+    && left.snellVersion === right.snellVersion
+    && left.snellMode === right.snellMode
+    && left.shadowTLS === right.shadowTLS
+    && left.shadowTLSServer === right.shadowTLSServer
+    && left.shadowTLSPort === right.shadowTLSPort
+    && left.allowUnsafe === right.allowUnsafe
+  );
+}
+
+function preferredScrollBehavior(): ScrollBehavior {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+}
+
 // With initial the form edits that node; otherwise it creates a batch of independent node drafts on one server.
 export function NodeForm({ serverId: initialServer, initial, onClose }: { serverId?: string; initial?: ApiNodeSettings; onClose: () => void }) {
   const { data, errors, index, now, refresh } = useFleet();
-  const [serverId, setServerId] = useState(initial?.server_id || initialServer || data.servers[0]?.id || "");
-  const [drafts, setDrafts] = useState<NodeDraft[]>(() => [
-    createNodeDraft("draft-1", initial?.protocol ?? "vless-reality", initial),
-  ]);
+  const [initialValues] = useState(() => ({
+    serverId: initial?.server_id || initialServer || data.servers[0]?.id || "",
+    draft: createNodeDraft("draft-1", initial?.protocol ?? "vless-reality", initial),
+  }));
+  const [serverId, setServerId] = useState(initialValues.serverId);
+  const [drafts, setDrafts] = useState<NodeDraft[]>(() => [initialValues.draft]);
   const [rotate, setRotate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [errorIndex, setErrorIndex] = useState<number | null>(null);
+  const [errorTick, setErrorTick] = useState(0);
   const [createdResult, setCreatedResult] = useState<CreatedResult | null>(null);
   const [saved, setSaved] = useState<(SavedNode & { name: string; port: number }) | null>(null);
   const [uncertain, setUncertain] = useState(false);
@@ -447,8 +480,22 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
     if (!scrollToKey.current) return;
     const key = scrollToKey.current;
     scrollToKey.current = null;
-    cardRefs.current.get(key)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    cardRefs.current.get(key)?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
   }, [drafts]);
+
+  useEffect(() => {
+    if (errorIndex == null) return;
+    const draft = drafts[errorIndex];
+    if (!draft) return;
+    cardRefs.current.get(draft.key)?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "center" });
+  }, [errorIndex, errorTick, drafts]);
+
+  const dirty = !uncertain && (
+    drafts.length > 1
+    || serverId !== initialValues.serverId
+    || rotate
+    || !sameNodeDraft(drafts[0], initialValues.draft)
+  );
 
   const server = data.servers.find((item) => item.id === serverId);
   const occupiedPorts = new Set<number>([
@@ -485,6 +532,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
     const validation = validateNodeDrafts(drafts, server?.name, occupiedPorts);
     if (validation) {
       setErrorIndex(validation.index);
+      setErrorTick((tick) => tick + 1);
       setError(validation.message);
       return;
     }
@@ -520,7 +568,9 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
       } else {
         const message = errorText(failure);
         const match = /^第 (\d+) 个节点：/.exec(message);
-        setErrorIndex(match ? Number(match[1]) - 1 : null);
+        const failedIndex = match ? Number(match[1]) - 1 : null;
+        setErrorIndex(failedIndex);
+        if (failedIndex != null) setErrorTick((tick) => tick + 1);
         setError(message);
       }
     } finally {
@@ -609,7 +659,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
     : undefined;
 
   return (
-    <Dialog title={initial ? "编辑节点" : "添加节点"} onClose={onClose} busy={busy} wide>
+    <Dialog title={initial ? "编辑节点" : "添加节点"} onClose={onClose} busy={busy} wide dirty={dirty}>
       <form onSubmit={submit}>
         <fieldset className="dialog-body form" disabled={busy || uncertain}>
           <Field label="服务器" hint={serverNatHint}>
@@ -681,6 +731,7 @@ export function NodeForm({ serverId: initialServer, initial, onClose }: { server
                     editing={false}
                     onChange={(patch) => updateDraft(position, patch)}
                   />
+                  {errorIndex === position && <ErrorText>{error}</ErrorText>}
                 </div>
               ))}
               {drafts.length < maxBatchNodes && (
