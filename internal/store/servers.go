@@ -485,10 +485,27 @@ func forwardNames(ctx context.Context, db queryer, query string, arguments ...an
 	return names, rows.Err()
 }
 
-func (s *Store) AuthenticateAgent(ctx context.Context, serverID, token string) (bool, error) {
-	var count int
-	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM servers WHERE id=? AND agent_token_hash=?`, serverID, tokenHash(token)).Scan(&count)
-	return count == 1, err
+func (s *Store) AuthenticateAgent(ctx context.Context, serverID, token string) (AgentAuthState, bool, error) {
+	var state AgentAuthState
+	var lastSeen string
+	err := s.readDB.QueryRowContext(ctx,
+		`SELECT ipv4_address,ipv6_address,egress_ipv4,egress_ipv6,region,agent_status,COALESCE(last_seen_at,'')
+		 FROM servers WHERE id=? AND agent_token_hash=?`,
+		serverID, tokenHash(token)).
+		Scan(&state.IPv4Address, &state.IPv6Address, &state.EgressIPv4, &state.EgressIPv6,
+			&state.Region, &state.AgentStatus, &lastSeen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AgentAuthState{}, false, nil
+	}
+	if err != nil {
+		return AgentAuthState{}, false, err
+	}
+	if lastSeen != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339Nano, lastSeen); parseErr == nil {
+			state.LastSeenAt = parsed
+		}
+	}
+	return state, true, nil
 }
 
 func (s *Store) EnrollmentTokenValid(ctx context.Context, token string) (bool, error) {

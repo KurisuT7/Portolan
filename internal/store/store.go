@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -102,6 +101,16 @@ type AgentNetworkUpdate struct {
 	EgressKnown    bool
 	EgressIPv4     bool
 	EgressIPv6     bool
+}
+
+type AgentAuthState struct {
+	IPv4Address string
+	IPv6Address string
+	EgressIPv4  bool
+	EgressIPv6  bool
+	Region      string
+	AgentStatus string
+	LastSeenAt  time.Time
 }
 
 const (
@@ -199,8 +208,4 @@ func contains(value, needle string) bool {
 		}
 	}
 	return false
-}
-
-func (s NodeSummary) String() string {
-	return fmt.Sprintf("%s/%s:%d", s.ServerID, s.Protocol, s.ListenPort)
 }

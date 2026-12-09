@@ -21,7 +21,3 @@ func verifyDatabaseIdentity(path string) error {
 	}
 	return nil
 }
-
-func databaseModeEnforced() bool {
-	return false
-}

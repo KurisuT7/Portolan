@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -275,12 +276,17 @@ func missingListener(procRoot string, pid int, expected []listener) (*listener, 
 	if err != nil {
 		return nil, err
 	}
+	portsByNetwork := map[string]map[uint16]bool{}
 	for index, want := range expected {
-		bound, err := ownsSocket(procRoot, want, owned)
-		if err != nil {
-			return nil, err
+		ports, ok := portsByNetwork[want.Network]
+		if !ok {
+			ports, err = ownedPorts(procRoot, want.Network, owned)
+			if err != nil {
+				return nil, err
+			}
+			portsByNetwork[want.Network] = ports
 		}
-		if !bound {
+		if !ports[want.Port] {
 			return &expected[index], nil
 		}
 	}
@@ -327,33 +333,43 @@ func socketInodes(procRoot string, pid int) (map[string]bool, error) {
 	return inodes, nil
 }
 
-// ownsSocket reports whether one of the inodes is a listening TCP socket or a
-// bound UDP socket on the port, in either address family.
-func ownsSocket(procRoot string, want listener, inodes map[string]bool) (bool, error) {
-	for _, table := range []string{want.Network, want.Network + "6"} {
-		data, err := os.ReadFile(filepath.Join(procRoot, "net", table))
+// ownedPorts indexes the ports owned by inodes for a network (listening TCP
+// sockets or bound UDP sockets) across both IPv4 and IPv6 procfs tables.
+func ownedPorts(procRoot, network string, inodes map[string]bool) (map[uint16]bool, error) {
+	ports := map[uint16]bool{}
+	for _, table := range []string{network, network + "6"} {
+		file, err := os.Open(filepath.Join(procRoot, "net", table))
 		if errors.Is(err, os.ErrNotExist) {
 			continue // the address family is disabled on this host
 		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		for _, line := range strings.Split(string(data), "\n")[1:] {
-			fields := strings.Fields(line)
-			if len(fields) < 10 || !inodes[fields[9]] {
-				continue
+		scanner := bufio.NewScanner(file)
+		if scanner.Scan() { // skip header line
+			for scanner.Scan() {
+				fields := strings.Fields(scanner.Text())
+				if len(fields) < 10 || !inodes[fields[9]] {
+					continue
+				}
+				if network != "udp" && fields[3] != "0A" {
+					continue
+				}
+				_, portHex, _ := strings.Cut(fields[1], ":")
+				port, err := strconv.ParseUint(portHex, 16, 16)
+				if err != nil {
+					continue
+				}
+				ports[uint16(port)] = true
 			}
-			_, portHex, _ := strings.Cut(fields[1], ":")
-			port, err := strconv.ParseUint(portHex, 16, 16)
-			if err != nil || uint16(port) != want.Port {
-				continue
-			}
-			if want.Network == "udp" || fields[3] == "0A" {
-				return true, nil
-			}
+		}
+		scanErr := scanner.Err()
+		_ = file.Close()
+		if scanErr != nil {
+			return nil, scanErr
 		}
 	}
-	return false, nil
+	return ports, nil
 }
 
 func rollback(ctx context.Context, options Options, previous string, changes []serviceChange) error {

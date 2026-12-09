@@ -23,7 +23,3 @@ func verifyDatabaseIdentity(path string) error {
 	}
 	return validateDatabaseIdentity(int(stat.Uid), int(stat.Gid), os.Geteuid(), os.Getegid(), info.Mode())
 }
-
-func databaseModeEnforced() bool {
-	return true
-}
