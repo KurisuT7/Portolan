@@ -21,7 +21,7 @@ func (s *Store) SetCoreTarget(ctx context.Context, target model.CoreTarget) erro
 }
 
 func (s *Store) CoreTargets(ctx context.Context) (map[model.Core]model.CoreTarget, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT core,version,sha256_amd64,sha256_arm64,updated_at FROM core_targets`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT core,version,sha256_amd64,sha256_arm64,updated_at FROM core_targets`)
 	if err != nil {
 		return nil, err
 	}
@@ -102,10 +102,13 @@ func (s *Store) enqueueUpdate(ctx context.Context, serverID, jobType string, pay
 // LatestUpdates returns each server's most recent update job per core and
 // for the Agent itself.
 func (s *Store) LatestUpdates(ctx context.Context) ([]JobSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT j.id,j.server_id,j.type,j.state,j.result,j.created_at,
-		COALESCE(j.started_at,''),COALESCE(j.finished_at,'') FROM jobs j
-		WHERE j.type IN (?,?,?) AND j.id=(SELECT id FROM jobs
-		WHERE server_id=j.server_id AND type=j.type ORDER BY created_at DESC,id DESC LIMIT 1)
+	rows, err := s.readDB.QueryContext(ctx, `WITH update_types(type) AS (VALUES (?),(?),(?))
+		SELECT j.id,j.server_id,j.type,j.state,j.result,j.created_at,
+		COALESCE(j.started_at,''),COALESCE(j.finished_at,'')
+		FROM servers s
+		CROSS JOIN update_types t
+		JOIN jobs j ON j.id=(SELECT latest.id FROM jobs latest
+		WHERE latest.server_id=s.id AND latest.type=t.type ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
 		ORDER BY j.created_at DESC,j.id DESC`, model.CoreSingBox.JobType(), model.CoreRealm.JobType(), agentproto.AgentUpdateJob)
 	if err != nil {
 		return nil, err

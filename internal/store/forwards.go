@@ -82,6 +82,10 @@ func (s *Store) UpdateForward(ctx context.Context, id string, forward model.Forw
 	}
 	servers := []string{previous.IngressServerID}
 	if forward.IngressServerID != previous.IngressServerID {
+		if _, err := tx.ExecContext(ctx, `UPDATE traffic_refs SET server_id=? WHERE kind=? AND ref_id=?`,
+			forward.IngressServerID, TrafficForward, id); err != nil {
+			return model.Forward{}, err
+		}
 		servers = append(servers, forward.IngressServerID)
 	}
 	for _, serverID := range servers {
@@ -93,7 +97,7 @@ func (s *Store) UpdateForward(ctx context.Context, id string, forward model.Forw
 }
 
 func (s *Store) GetForward(ctx context.Context, id string) (model.Forward, error) {
-	return s.getForwardFrom(ctx, s.db, id)
+	return s.getForwardFrom(ctx, s.readDB, id)
 }
 
 func (s *Store) getForwardFrom(ctx context.Context, db queryer, id string) (model.Forward, error) {
@@ -231,7 +235,7 @@ func firstMappedPort(ctx context.Context, db queryer, server model.Server, exclu
 }
 
 func (s *Store) ListForwards(ctx context.Context) ([]model.Forward, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT spec_json FROM forwards ORDER BY sort_order,created_at`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT spec_json FROM forwards ORDER BY sort_order,created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +244,7 @@ func (s *Store) ListForwards(ctx context.Context) ([]model.Forward, error) {
 }
 
 func (s *Store) ListForwardsForServer(ctx context.Context, serverID string) ([]model.Forward, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT spec_json FROM forwards WHERE ingress_server_id=? ORDER BY sort_order,created_at`, serverID)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT spec_json FROM forwards WHERE ingress_server_id=? ORDER BY sort_order,created_at`, serverID)
 	if err != nil {
 		return nil, err
 	}

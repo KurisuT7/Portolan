@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -549,5 +551,476 @@ func TestMigrationRepairsLegacyDiscoveredProfiles(t *testing.T) {
 	}
 	if profile != "外部 · 2022-blake3-aes-128-gcm" {
 		t.Fatalf("legacy discovered profile was not repaired: %q", profile)
+	}
+}
+
+func explainQueryPlanLines(t *testing.T, db *sql.DB, query string, args ...any) []string {
+	t.Helper()
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN failed: %v", err)
+	}
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			t.Fatal(err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return details
+}
+
+func TestForwardProbesCheckedAtIndexQueryPlanAndMigration(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "probe-index-migration.db")
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{25}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an existing database with historical probe rows, then drop the new index
+	// to simulate an upgrade from a database created before idx_forward_probes_checked_at existed.
+	database, err := Open(path, secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	server, _, err := database.CreateServer(ctx, model.Server{Name: "Upgrade", Address: "198.51.100.60"})
+	if err != nil {
+		database.Close()
+		t.Fatal(err)
+	}
+	forward, err := database.CreateForward(ctx, model.Forward{
+		IngressServerID: server.ID, Name: "upgrade-fwd", ListenPort: 27000,
+		Networks: []string{"tcp"}, TargetHost: "target.example.com", TargetPort: 443,
+		Engine: model.ForwardSingBox, Enabled: true,
+	})
+	if err != nil {
+		database.Close()
+		t.Fatal(err)
+	}
+	historicalAt := time.Now().UTC().Add(-2 * time.Hour)
+	if err := database.SaveForwardProbes(ctx, server.ID, []model.ForwardProbe{{
+		ForwardID: forward.ID, CheckedAt: historicalAt, Attempts: 3, Successes: 3,
+		LatencyMS: 14.2, JitterMS: 0.9, Status: "stable",
+	}}); err != nil {
+		database.Close()
+		t.Fatal(err)
+	}
+	if _, err := database.db.Exec(`DROP INDEX idx_forward_probes_checked_at`); err != nil {
+		database.Close()
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening runs Store.migrate and must recreate idx_forward_probes_checked_at cleanly.
+	database, err = Open(path, secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	latest, err := database.LatestForwardProbes(ctx)
+	if err != nil || len(latest) != 1 || latest[0].ForwardID != forward.ID {
+		t.Fatalf("historical probe row lost after migration: %#v err=%v", latest, err)
+	}
+
+	cutoff := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano)
+	deletePlan := strings.Join(explainQueryPlanLines(t, database.db, `DELETE FROM forward_probes WHERE checked_at < ?`, cutoff), "\n")
+	if !strings.Contains(deletePlan, "idx_forward_probes_checked_at") {
+		t.Fatalf("expected retention DELETE to use idx_forward_probes_checked_at, got plan:\n%s", deletePlan)
+	}
+	if strings.Contains(deletePlan, "SCAN forward_probes") {
+		t.Fatalf("retention DELETE must not full-scan forward_probes, got plan:\n%s", deletePlan)
+	}
+
+	latestPlan := strings.Join(explainQueryPlanLines(t, database.db, `SELECT p.forward_id,p.server_id,p.checked_at,p.attempts,p.successes,
+	  p.latency_ms,p.jitter_ms,p.loss_percent,p.status,p.last_error
+	  FROM forwards f JOIN forward_probes p ON p.id=(SELECT latest.id FROM forward_probes latest
+	  WHERE latest.forward_id=f.id ORDER BY latest.checked_at DESC,latest.id DESC LIMIT 1)
+	  ORDER BY p.checked_at DESC`), "\n")
+	if !strings.Contains(latestPlan, "idx_forward_probes_latest") {
+		t.Fatalf("expected LatestForwardProbes to keep using idx_forward_probes_latest, got plan:\n%s", latestPlan)
+	}
+
+	historyPlan := strings.Join(explainQueryPlanLines(t, database.db, `SELECT checked_at,attempts,successes,latency_ms,jitter_ms,status
+	  FROM forward_probes WHERE forward_id=? AND checked_at>=? AND checked_at<? ORDER BY checked_at`,
+		forward.ID, historicalAt.Add(-time.Hour).Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)), "\n")
+	if !strings.Contains(historyPlan, "idx_forward_probes_latest") {
+		t.Fatalf("expected GetForwardProbeHistory to keep using idx_forward_probes_latest, got plan:\n%s", historyPlan)
+	}
+}
+
+func TestSaveForwardProbesBatchValidationOwnershipAndRollback(t *testing.T) {
+	t.Parallel()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{26}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(filepath.Join(t.TempDir(), "probe-ownership.db"), secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	ctx := context.Background()
+	serverA, _, err := database.CreateServer(ctx, model.Server{Name: "Server A", Address: "198.51.100.61"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverB, _, err := database.CreateServer(ctx, model.Server{Name: "Server B", Address: "198.51.100.62"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwdA, err := database.CreateForward(ctx, model.Forward{
+		IngressServerID: serverA.ID, Name: "fwd-a", ListenPort: 27100,
+		Networks: []string{"tcp"}, TargetHost: "target.example.com", TargetPort: 443,
+		Engine: model.ForwardSingBox, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwdB, err := database.CreateForward(ctx, model.Forward{
+		IngressServerID: serverB.ID, Name: "fwd-b", ListenPort: 27101,
+		Networks: []string{"tcp"}, TargetHost: "target.example.com", TargetPort: 443,
+		Engine: model.ForwardSingBox, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	countProbes := func() int {
+		t.Helper()
+		var count int
+		if err := database.db.QueryRow(`SELECT COUNT(*) FROM forward_probes`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+
+	validProbeA := model.ForwardProbe{
+		ForwardID: fwdA.ID, CheckedAt: time.Now().UTC(), Attempts: 3, Successes: 3,
+		LatencyMS: 10, JitterMS: 1, Status: "stable",
+	}
+
+	// Validation error must take precedence over missing/wrong-owner errors and roll back earlier inserts.
+	err = database.SaveForwardProbes(ctx, serverA.ID, []model.ForwardProbe{
+		validProbeA,
+		{ForwardID: "fwd_missing", Attempts: 0, Status: "stable"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "forward probe counts are invalid") {
+		t.Fatalf("expected validation error before ErrNotFound, got %v", err)
+	}
+	if count := countProbes(); count != 0 {
+		t.Fatalf("failed batch must roll back, found %d rows", count)
+	}
+
+	// Missing forward returns ErrNotFound and rolls back earlier valid probes.
+	err = database.SaveForwardProbes(ctx, serverA.ID, []model.ForwardProbe{
+		validProbeA,
+		{ForwardID: "fwd_missing", Attempts: 3, Successes: 3, LatencyMS: 10, Status: "stable"},
+	})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing forward, got %v", err)
+	}
+	if count := countProbes(); count != 0 {
+		t.Fatalf("ErrNotFound batch must roll back, found %d rows", count)
+	}
+
+	// Forward owned by another server returns ownership error and rolls back earlier valid probes.
+	err = database.SaveForwardProbes(ctx, serverA.ID, []model.ForwardProbe{
+		validProbeA,
+		{ForwardID: fwdB.ID, Attempts: 3, Successes: 3, LatencyMS: 10, Status: "stable"},
+	})
+	if err == nil || err.Error() != "forward does not belong to authenticated agent" {
+		t.Fatalf("expected ownership error, got %v", err)
+	}
+	if count := countProbes(); count != 0 {
+		t.Fatalf("wrong-owner batch must roll back, found %d rows", count)
+	}
+
+	// Duplicate forward IDs and future/zero timestamps succeed with future clamp applied.
+	futureProbe := model.ForwardProbe{
+		ForwardID: fwdA.ID, CheckedAt: time.Now().UTC().Add(10 * time.Minute),
+		Attempts: 3, Successes: 3, LatencyMS: 11, JitterMS: 0.5, Status: "stable",
+	}
+	zeroTimeProbe := model.ForwardProbe{
+		ForwardID: fwdA.ID, Attempts: 3, Successes: 3, LatencyMS: 12, JitterMS: 0.6, Status: "stable",
+	}
+	if err := database.SaveForwardProbes(ctx, serverA.ID, []model.ForwardProbe{futureProbe, zeroTimeProbe}); err != nil {
+		t.Fatalf("duplicate forward batch failed: %v", err)
+	}
+	if count := countProbes(); count != 2 {
+		t.Fatalf("expected 2 probes inserted, got %d", count)
+	}
+	latest, err := database.LatestForwardProbes(ctx)
+	if err != nil || len(latest) != 1 {
+		t.Fatalf("unexpected latest probes: %#v err=%v", latest, err)
+	}
+	if latest[0].CheckedAt.After(time.Now().UTC().Add(time.Minute)) {
+		t.Fatalf("future checked_at was not clamped: %v", latest[0].CheckedAt)
+	}
+}
+
+func TestSaveForwardProbesEmptyBatchAndRetention(t *testing.T) {
+	t.Parallel()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{27}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(filepath.Join(t.TempDir(), "probe-retention.db"), secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	ctx := context.Background()
+	server, _, err := database.CreateServer(ctx, model.Server{Name: "Retention", Address: "198.51.100.63"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward, err := database.CreateForward(ctx, model.Forward{
+		IngressServerID: server.ID, Name: "retention-fwd", ListenPort: 27200,
+		Networks: []string{"tcp"}, TargetHost: "target.example.com", TargetPort: 443,
+		Engine: model.ForwardSingBox, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	insertRaw := func(checkedAt time.Time) {
+		t.Helper()
+		_, err := database.db.Exec(`INSERT INTO forward_probes
+			(forward_id,server_id,checked_at,attempts,successes,latency_ms,jitter_ms,loss_percent,status,last_error)
+			VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			forward.ID, server.ID, checkedAt.UTC().Format(time.RFC3339Nano), 3, 3, 10, 1, 0, "stable", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	countProbes := func() int {
+		t.Helper()
+		var count int
+		if err := database.db.QueryRow(`SELECT COUNT(*) FROM forward_probes`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+
+	now := time.Now().UTC()
+	insertRaw(now.Add(-8 * 24 * time.Hour))
+	insertRaw(now.Add(-7*24*time.Hour - time.Minute))
+	insertRaw(now.Add(-6 * 24 * time.Hour))
+
+	// Empty batch must not fail with invalid IN () syntax and must still run retention delete.
+	if err := database.SaveForwardProbes(ctx, server.ID, nil); err != nil {
+		t.Fatalf("empty nil batch failed: %v", err)
+	}
+	if count := countProbes(); count != 1 {
+		t.Fatalf("empty batch should prune probes older than 7 days and keep recent ones, got %d rows", count)
+	}
+
+	// Non-nil empty slice also succeeds cleanly.
+	insertRaw(now.Add(-9 * 24 * time.Hour))
+	if err := database.SaveForwardProbes(ctx, server.ID, []model.ForwardProbe{}); err != nil {
+		t.Fatalf("empty slice batch failed: %v", err)
+	}
+	if count := countProbes(); count != 1 {
+		t.Fatalf("empty slice batch should prune expired probe, got %d rows", count)
+	}
+
+	// Normal batch also prunes expired probes while saving new ones.
+	insertRaw(now.Add(-10 * 24 * time.Hour))
+	if err := database.SaveForwardProbes(ctx, server.ID, []model.ForwardProbe{{
+		ForwardID: forward.ID, CheckedAt: now, Attempts: 3, Successes: 3, LatencyMS: 9, JitterMS: 0.4, Status: "stable",
+	}}); err != nil {
+		t.Fatalf("normal batch failed: %v", err)
+	}
+	if count := countProbes(); count != 2 {
+		t.Fatalf("expected 2 recent probes after retention delete, got %d", count)
+	}
+}
+
+func TestSaveForwardProbesChunksOwnershipLookupsOver500(t *testing.T) {
+	t.Parallel()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{28}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(filepath.Join(t.TempDir(), "probe-chunking.db"), secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	ctx := context.Background()
+	serverA, _, err := database.CreateServer(ctx, model.Server{Name: "Chunk A", Address: "198.51.100.64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverB, _, err := database.CreateServer(ctx, model.Server{Name: "Chunk B", Address: "198.51.100.65"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const totalForwards = forwardOwnerLookupChunkSize + 5
+	tx, err := database.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO forwards (id,ingress_server_id,name,listen_port,engine,spec_json,sort_order,created_at) VALUES(?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	nowText := now.Format(time.RFC3339Nano)
+	probes := make([]model.ForwardProbe, totalForwards)
+	for i := 0; i < totalForwards; i++ {
+		id := fmt.Sprintf("fwd_chunk_%04d", i)
+		if _, err := stmt.ExecContext(ctx, id, serverA.ID, id, 20000+i, string(model.ForwardSingBox), `{"networks":["tcp"],"target_host":"target.example.com","target_port":443,"enabled":true}`, i, nowText); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		probes[i] = model.ForwardProbe{
+			ForwardID: id, CheckedAt: now, Attempts: 3, Successes: 3, LatencyMS: 8.5, JitterMS: 0.4, Status: "stable",
+		}
+	}
+	if _, err := stmt.ExecContext(ctx, "fwd_other_owner", serverB.ID, "other", 25000, string(model.ForwardSingBox), `{"networks":["tcp"],"target_host":"target.example.com","target_port":443,"enabled":true}`, 0, nowText); err != nil {
+		stmt.Close()
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := stmt.Close(); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ownership error in the second chunk (>500) must reject and roll back all inserts.
+	badBatch := append(append([]model.ForwardProbe(nil), probes...), model.ForwardProbe{
+		ForwardID: "fwd_other_owner", CheckedAt: now, Attempts: 3, Successes: 3, LatencyMS: 8.5, Status: "stable",
+	})
+	if err := database.SaveForwardProbes(ctx, serverA.ID, badBatch); err == nil || err.Error() != "forward does not belong to authenticated agent" {
+		t.Fatalf("expected ownership error in second chunk, got %v", err)
+	}
+	var count int
+	if err := database.db.QueryRow(`SELECT COUNT(*) FROM forward_probes`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("failed multi-chunk batch must roll back, found %d rows", count)
+	}
+
+	// Valid multi-chunk batch (>500 distinct IDs) succeeds completely.
+	if err := database.SaveForwardProbes(ctx, serverA.ID, probes); err != nil {
+		t.Fatalf("multi-chunk SaveForwardProbes failed: %v", err)
+	}
+	latest, err := database.LatestForwardProbes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(latest) != totalForwards {
+		t.Fatalf("expected %d latest probes, got %d", totalForwards, len(latest))
+	}
+}
+
+func BenchmarkSaveForwardProbes50K(b *testing.B) {
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{29}, 32)))
+	if err != nil {
+		b.Fatal(err)
+	}
+	database, err := Open(filepath.Join(b.TempDir(), "probe-bench.db"), secretVault)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer database.Close()
+
+	ctx := context.Background()
+	server, _, err := database.CreateServer(ctx, model.Server{Name: "Bench", Address: "198.51.100.70"})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	const forwardCount = 25
+	const seedRows = 50000
+	forwardIDs := make([]string, forwardCount)
+	for i := 0; i < forwardCount; i++ {
+		forward, err := database.CreateForward(ctx, model.Forward{
+			IngressServerID: server.ID,
+			Name:            fmt.Sprintf("bench-%d", i),
+			ListenPort:      uint16(30000 + i),
+			Networks:        []string{"tcp"},
+			TargetHost:      "target.example.com",
+			TargetPort:      443,
+			Engine:          model.ForwardSingBox,
+			Enabled:         true,
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+		forwardIDs[i] = forward.ID
+	}
+
+	tx, err := database.db.BeginTx(ctx, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO forward_probes
+	  (forward_id,server_id,checked_at,attempts,successes,latency_ms,jitter_ms,loss_percent,status,last_error)
+	  VALUES(?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		tx.Rollback()
+		b.Fatal(err)
+	}
+	baseTime := time.Now().UTC().Add(-6 * 24 * time.Hour)
+	for i := 0; i < seedRows; i++ {
+		checkedAt := baseTime.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
+		if _, err := stmt.ExecContext(ctx, forwardIDs[i%forwardCount], server.ID, checkedAt, 3, 3, 12.5, 0.8, 0.0, "stable", ""); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			b.Fatal(err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		tx.Rollback()
+		b.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+
+	batch := make([]model.ForwardProbe, forwardCount)
+	now := time.Now().UTC()
+	for i, id := range forwardIDs {
+		batch[i] = model.ForwardProbe{
+			ForwardID: id,
+			CheckedAt: now,
+			Attempts:  3,
+			Successes: 3,
+			LatencyMS: 11.4,
+			JitterMS:  0.6,
+			LossPct:   0,
+			Status:    "stable",
+		}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := database.SaveForwardProbes(ctx, server.ID, batch); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

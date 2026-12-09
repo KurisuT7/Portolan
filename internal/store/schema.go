@@ -87,7 +87,9 @@ CREATE TABLE IF NOT EXISTS admin_totp (
   enabled_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_server_state ON jobs(server_id, state, created_at);
-CREATE INDEX IF NOT EXISTS idx_jobs_server_type ON jobs(server_id, type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_server_type_latest ON jobs(server_id, type, created_at DESC, id DESC);
+DROP INDEX IF EXISTS idx_jobs_server_type;
 CREATE TABLE IF NOT EXISTS forward_probes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   forward_id TEXT NOT NULL REFERENCES forwards(id) ON DELETE CASCADE,
@@ -102,6 +104,7 @@ CREATE TABLE IF NOT EXISTS forward_probes (
   last_error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_forward_probes_latest ON forward_probes(forward_id, checked_at DESC);
+CREATE INDEX IF NOT EXISTS idx_forward_probes_checked_at ON forward_probes(checked_at);
 CREATE TABLE IF NOT EXISTS traffic_counters (
   server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
   counter TEXT NOT NULL,
@@ -113,6 +116,7 @@ CREATE TABLE IF NOT EXISTS traffic_counters (
   observed_at TEXT NOT NULL,
   PRIMARY KEY (server_id, counter)
 );
+CREATE INDEX IF NOT EXISTS idx_traffic_counters_observed_at ON traffic_counters(observed_at);
 CREATE TABLE IF NOT EXISTS traffic_refs (
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -159,6 +163,13 @@ CREATE TABLE IF NOT EXISTS traffic_reports (
 		if err := s.ensureColumn(ctx, column.table, column.name, column.definition); err != nil {
 			return err
 		}
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE traffic_refs
+		SET server_id = (SELECT ingress_server_id FROM forwards WHERE forwards.id = traffic_refs.ref_id)
+		WHERE kind = ?
+		  AND EXISTS (SELECT 1 FROM forwards WHERE forwards.id = traffic_refs.ref_id AND forwards.ingress_server_id <> traffic_refs.server_id)`,
+		TrafficForward); err != nil {
+		return err
 	}
 	return s.repairLegacyDiscoveredProfiles(ctx)
 }
