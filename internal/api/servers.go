@@ -89,9 +89,9 @@ func (s *Server) rotateServerEnrollment(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) enrollmentResponse(r *http.Request, server model.Server, token string) map[string]any {
 	baseURL := s.externalURL(r)
-	hint := "portolan-agent enroll --panel https://panel.example.com --token " + token
+	hint := "portolan-agent enroll --panel https://panel.example.com --token " + shellQuote(token)
 	if baseURL != "" && s.downloadsDir != "" {
-		hint = "curl -fsSL '" + baseURL + "/api/v1/agent/bootstrap/" + token + "' | sudo sh"
+		hint = "curl -fsSL " + shellQuote(baseURL+"/api/v1/agent/bootstrap/"+token) + " | sudo sh"
 	}
 	return map[string]any{
 		"server": server, "enrollment_token": token, "expires_in_seconds": 1200,

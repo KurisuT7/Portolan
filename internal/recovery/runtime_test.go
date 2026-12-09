@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func TestLoadAndWriteDatabasePreservesRuntimeCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !databaseInfo.Mode().IsRegular() || (databaseModeEnforced() && databaseInfo.Mode().Perm() != 0o600) {
+	if !databaseInfo.Mode().IsRegular() || (runtime.GOOS == "linux" && databaseInfo.Mode().Perm() != 0o600) {
 		t.Fatalf("recovered database mode is %v, expected a regular 0600 file", databaseInfo.Mode())
 	}
 	for _, suffix := range []string{"-wal", "-shm", ".importing", ".importing-wal", ".importing-shm"} {

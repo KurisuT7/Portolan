@@ -82,6 +82,10 @@ func (s *Store) UpdateForward(ctx context.Context, id string, forward model.Forw
 	}
 	servers := []string{previous.IngressServerID}
 	if forward.IngressServerID != previous.IngressServerID {
+		if _, err := tx.ExecContext(ctx, `UPDATE traffic_refs SET server_id=? WHERE kind=? AND ref_id=?`,
+			forward.IngressServerID, TrafficForward, id); err != nil {
+			return model.Forward{}, err
+		}
 		servers = append(servers, forward.IngressServerID)
 	}
 	for _, serverID := range servers {
@@ -93,7 +97,7 @@ func (s *Store) UpdateForward(ctx context.Context, id string, forward model.Forw
 }
 
 func (s *Store) GetForward(ctx context.Context, id string) (model.Forward, error) {
-	return s.getForwardFrom(ctx, s.db, id)
+	return s.getForwardFrom(ctx, s.readDB, id)
 }
 
 func (s *Store) getForwardFrom(ctx context.Context, db queryer, id string) (model.Forward, error) {
@@ -159,17 +163,26 @@ func (s *Store) prepareForward(ctx context.Context, tx *sql.Tx, forward *model.F
 	if err := forward.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	var used int
-	if err := tx.QueryRowContext(ctx, `SELECT
-		(SELECT COUNT(*) FROM nodes WHERE server_id=? AND listen_port=?) +
-		(SELECT COUNT(*) FROM forwards WHERE ingress_server_id=? AND listen_port=? AND id<>?)`,
-		forward.IngressServerID, forward.ListenPort, forward.IngressServerID, forward.ListenPort, excludingID).Scan(&used); err != nil {
+	used, err := portOccupied(ctx, tx, forward.IngressServerID, forward.ListenPort, "", excludingID)
+	if err != nil {
 		return err
 	}
-	if used > 0 {
+	if used {
 		return fmt.Errorf("%w: 入口端口 %d 已被节点或转发占用", ErrConflict, forward.ListenPort)
 	}
 	return nil
+}
+
+func portOccupied(ctx context.Context, db queryer, serverID string, port uint16, excludeNodeID, excludeForwardID string) (bool, error) {
+	var used int
+	err := db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM nodes WHERE server_id=? AND listen_port=? AND id<>?) +
+		(SELECT COUNT(*) FROM forwards WHERE ingress_server_id=? AND listen_port=? AND id<>?)`,
+		serverID, port, excludeNodeID, serverID, port, excludeForwardID).Scan(&used)
+	if err != nil {
+		return false, err
+	}
+	return used > 0, nil
 }
 
 // availablePortFrom only considers the control-plane inventory. Real service
@@ -187,15 +200,11 @@ func availablePortFrom(ctx context.Context, db queryer, server model.Server, exc
 			return 0, err
 		}
 		candidate := uint16(20000 + (uint32(buffer[0])<<8|uint32(buffer[1]))%40001)
-		var used int
-		err := db.QueryRowContext(ctx, `SELECT
-			(SELECT COUNT(*) FROM nodes WHERE server_id=? AND listen_port=?) +
-			(SELECT COUNT(*) FROM forwards WHERE ingress_server_id=? AND listen_port=? AND id<>?)`,
-			serverID, candidate, serverID, candidate, excludingID).Scan(&used)
+		used, err := portOccupied(ctx, db, serverID, candidate, "", excludingID)
 		if err != nil {
 			return 0, err
 		}
-		if used == 0 {
+		if !used {
 			return candidate, nil
 		}
 	}
@@ -231,7 +240,7 @@ func firstMappedPort(ctx context.Context, db queryer, server model.Server, exclu
 }
 
 func (s *Store) ListForwards(ctx context.Context) ([]model.Forward, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT spec_json FROM forwards ORDER BY sort_order,created_at`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT spec_json FROM forwards ORDER BY sort_order,created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +249,7 @@ func (s *Store) ListForwards(ctx context.Context) ([]model.Forward, error) {
 }
 
 func (s *Store) ListForwardsForServer(ctx context.Context, serverID string) ([]model.Forward, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT spec_json FROM forwards WHERE ingress_server_id=? ORDER BY sort_order,created_at`, serverID)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT spec_json FROM forwards WHERE ingress_server_id=? ORDER BY sort_order,created_at`, serverID)
 	if err != nil {
 		return nil, err
 	}

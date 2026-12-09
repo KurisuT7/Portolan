@@ -104,7 +104,8 @@ jobs:
           before=$(sudo sha256sum /etc/portolan-panel/panel.env)
           sudo sh release/install-panel.sh --archive release/portolan_0.0.0-ci_linux_amd64.tar.gz
           test "$(sudo sha256sum /etc/portolan-panel/panel.env)" = "$before"
-          sudo ls /var/lib/portolan-panel/backups | grep -q '^portolan-.*\.db$'
+          test "$(sudo stat -c '%a %U' /var/lib/portolan-panel-update/backups)" = "700 root"
+          sudo ls /var/lib/portolan-panel-update/backups | grep -q '^portolan-.*\.db$'
           curl -fsS http://127.0.0.1:8088/healthz
       - name: The updater installs a requested release
         run: |

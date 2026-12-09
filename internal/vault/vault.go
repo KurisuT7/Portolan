@@ -34,14 +34,6 @@ func New(encodedKey string) (*Vault, error) {
 	return &Vault{aead: aead}, nil
 }
 
-func GenerateKey() (string, error) {
-	key := make([]byte, keySize)
-	if _, err := rand.Read(key); err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(key), nil
-}
-
 func (v *Vault) Seal(plaintext []byte, context string) (string, error) {
 	if v == nil || v.aead == nil {
 		return "", errors.New("vault is not initialized")

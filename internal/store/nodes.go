@@ -26,59 +26,17 @@ type NodeCreate struct {
 	Profile string
 }
 
+type nodeCreateOptions struct {
+	forceEnabled          bool
+	checkNodePortConflict bool
+}
+
 func (s *Store) CreateNode(ctx context.Context, node model.Node, profile string) (model.Node, error) {
-	server, err := s.GetServer(ctx, node.ServerID)
+	created, _, err := s.createNodesTx(ctx, node.ServerID, []NodeCreate{{Node: node, Profile: profile}}, nodeCreateOptions{})
 	if err != nil {
 		return model.Node{}, err
 	}
-	if node.ListenPort == 0 {
-		port, err := availablePortFrom(ctx, s.db, server, "")
-		if err != nil {
-			return model.Node{}, err
-		}
-		node.ListenPort = port
-	} else if !server.MapsHostPort(node.ListenPort) {
-		return model.Node{}, fmt.Errorf("%w: 端口 %d 不在 %s 的端口映射内（%s）", ErrInvalidInput, node.ListenPort, server.Name, server.HostPortRanges())
-	}
-	node.Managed = true
-	node.Source = ""
-	if err := node.Validate(); err != nil {
-		return model.Node{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-	if node.ID == "" {
-		node.ID, err = randomID("node")
-		if err != nil {
-			return model.Node{}, err
-		}
-	}
-	node.CreatedAt = time.Now().UTC()
-	data, err := json.Marshal(node)
-	if err != nil {
-		return model.Node{}, err
-	}
-	sealed, err := s.vault.Seal(data, "node:"+node.ID)
-	if err != nil {
-		return model.Node{}, err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return model.Node{}, err
-	}
-	defer tx.Rollback()
-	var usedByForward int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM forwards WHERE ingress_server_id=? AND listen_port=?`, node.ServerID, node.ListenPort).Scan(&usedByForward); err != nil {
-		return model.Node{}, err
-	}
-	if usedByForward > 0 {
-		return model.Node{}, fmt.Errorf("%w: 监听端口 %d 已被转发占用", ErrConflict, node.ListenPort)
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO nodes(id,server_id,name,protocol,listen_port,enabled,managed,source,last_seen_at,profile,sealed_spec,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, node.ID, node.ServerID, node.Name, string(node.Protocol), node.ListenPort, node.Enabled,
-		true, "", nil, profile, sealed, node.CreatedAt.Format(time.RFC3339Nano))
-	if err != nil {
-		return model.Node{}, err
-	}
-	return node, s.commitSync(ctx, tx, node.ServerID)
+	return created[0], nil
 }
 
 // CreateNodes inserts every node on serverID and queues one sync snapshot in a
@@ -88,6 +46,13 @@ func (s *Store) CreateNodes(ctx context.Context, serverID string, items []NodeCr
 	if len(items) == 0 {
 		return nil, time.Time{}, fmt.Errorf("%w: 至少添加一个节点", ErrInvalidInput)
 	}
+	return s.createNodesTx(ctx, serverID, items, nodeCreateOptions{
+		forceEnabled:          true,
+		checkNodePortConflict: true,
+	})
+}
+
+func (s *Store) createNodesTx(ctx context.Context, serverID string, items []NodeCreate, opts nodeCreateOptions) ([]model.Node, time.Time, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -104,32 +69,43 @@ func (s *Store) CreateNodes(ctx context.Context, serverID string, items []NodeCr
 		node.ServerID = serverID
 		node.Managed = true
 		node.Source = ""
-		node.Enabled = true
+		if opts.forceEnabled {
+			node.Enabled = true
+		}
 		if node.ListenPort == 0 {
 			port, err := availablePortFrom(ctx, tx, server, "")
 			if err != nil {
-				return nil, time.Time{}, prefixBatchNodeError(index, len(items), err)
+				return nil, time.Time{}, PrefixBatchNodeError(index, len(items), err)
 			}
 			node.ListenPort = port
 		} else {
 			if !server.MapsHostPort(node.ListenPort) {
-				return nil, time.Time{}, prefixBatchNodeError(index, len(items),
+				return nil, time.Time{}, PrefixBatchNodeError(index, len(items),
 					fmt.Errorf("%w: 端口 %d 不在 %s 的端口映射内（%s）", ErrInvalidInput, node.ListenPort, server.Name, server.HostPortRanges()))
 			}
-			var used int
-			if err := tx.QueryRowContext(ctx, `SELECT
-				(SELECT COUNT(*) FROM nodes WHERE server_id=? AND listen_port=?) +
-				(SELECT COUNT(*) FROM forwards WHERE ingress_server_id=? AND listen_port=?)`,
-				serverID, node.ListenPort, serverID, node.ListenPort).Scan(&used); err != nil {
-				return nil, time.Time{}, err
-			}
-			if used > 0 {
-				return nil, time.Time{}, prefixBatchNodeError(index, len(items),
-					fmt.Errorf("%w: 监听端口 %d 已被节点或转发占用", ErrConflict, node.ListenPort))
+			if opts.checkNodePortConflict {
+				used, err := portOccupied(ctx, tx, serverID, node.ListenPort, "", "")
+				if err != nil {
+					return nil, time.Time{}, err
+				}
+				if used {
+					return nil, time.Time{}, PrefixBatchNodeError(index, len(items),
+						fmt.Errorf("%w: 监听端口 %d 已被节点或转发占用", ErrConflict, node.ListenPort))
+				}
 			}
 		}
 		if err := node.Validate(); err != nil {
-			return nil, time.Time{}, prefixBatchNodeError(index, len(items), fmt.Errorf("%w: %v", ErrInvalidInput, err))
+			return nil, time.Time{}, PrefixBatchNodeError(index, len(items), fmt.Errorf("%w: %v", ErrInvalidInput, err))
+		}
+		if !opts.checkNodePortConflict {
+			var usedByForward int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM forwards WHERE ingress_server_id=? AND listen_port=?`, node.ServerID, node.ListenPort).Scan(&usedByForward); err != nil {
+				return nil, time.Time{}, err
+			}
+			if usedByForward > 0 {
+				return nil, time.Time{}, PrefixBatchNodeError(index, len(items),
+					fmt.Errorf("%w: 监听端口 %d 已被转发占用", ErrConflict, node.ListenPort))
+			}
 		}
 		if node.ID == "" {
 			node.ID, err = randomID("node")
@@ -159,7 +135,7 @@ func (s *Store) CreateNodes(ctx context.Context, serverID string, items []NodeCr
 	return created, createdAt, nil
 }
 
-func prefixBatchNodeError(index, total int, err error) error {
+func PrefixBatchNodeError(index, total int, err error) error {
 	if total <= 1 || err == nil {
 		return err
 	}
@@ -217,14 +193,11 @@ func (s *Store) UpdateNode(ctx context.Context, node model.Node, profile string)
 	if err := node.Validate(); err != nil {
 		return model.Node{}, time.Time{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	var used int
-	if err := tx.QueryRowContext(ctx, `SELECT
-		(SELECT COUNT(*) FROM nodes WHERE server_id=? AND listen_port=? AND id<>?) +
-		(SELECT COUNT(*) FROM forwards WHERE ingress_server_id=? AND listen_port=?)`,
-		serverID, node.ListenPort, node.ID, serverID, node.ListenPort).Scan(&used); err != nil {
+	used, err := portOccupied(ctx, tx, serverID, node.ListenPort, node.ID, "")
+	if err != nil {
 		return model.Node{}, time.Time{}, err
 	}
-	if used > 0 {
+	if used {
 		return model.Node{}, time.Time{}, fmt.Errorf("%w: 监听端口 %d 已被节点或转发占用", ErrConflict, node.ListenPort)
 	}
 	before, err := json.Marshal(previous)
@@ -262,7 +235,7 @@ func (s *Store) UpdateNode(ctx context.Context, node model.Node, profile string)
 }
 
 func (s *Store) ListNodes(ctx context.Context) ([]NodeSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,server_id,name,protocol,listen_port,enabled,managed,source,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id,server_id,name,protocol,listen_port,enabled,managed,source,
 		COALESCE(last_seen_at,''),profile,created_at FROM nodes ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -287,7 +260,7 @@ func (s *Store) ListNodes(ctx context.Context) ([]NodeSummary, error) {
 func (s *Store) GetNode(ctx context.Context, nodeID string) (model.Node, error) {
 	var sealed, source, lastSeen string
 	var managed bool
-	if err := s.db.QueryRowContext(ctx, `SELECT sealed_spec,managed,source,COALESCE(last_seen_at,'') FROM nodes WHERE id=?`, nodeID).
+	if err := s.readDB.QueryRowContext(ctx, `SELECT sealed_spec,managed,source,COALESCE(last_seen_at,'') FROM nodes WHERE id=?`, nodeID).
 		Scan(&sealed, &managed, &source, &lastSeen); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.Node{}, ErrNotFound

@@ -148,7 +148,8 @@ if ! id portolan >/dev/null 2>&1; then
 fi
 
 install -d -o root -g root -m 0755 /usr/local/lib/portolan
-install -d -o root -g portolan -m 2770 /etc/portolan /etc/portolan/runtime
+install -d -o root -g portolan -m 0750 /etc/portolan
+install -d -o root -g portolan -m 2750 /etc/portolan/runtime
 install -o root -g root -m 0755 "$agent_binary" /usr/local/lib/portolan/portolan-agent
 install -o root -g root -m 0755 "$sing_binary" /usr/local/lib/portolan/sing-box
 install -o root -g root -m 0755 "$realm_binary" /usr/local/lib/portolan/realm

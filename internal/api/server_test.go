@@ -147,7 +147,7 @@ func TestAgentBootstrapReturnsToShellForTemporaryFileCleanup(t *testing.T) {
 		t.Fatal("bootstrap does not invoke the downloaded installer")
 	}
 	for _, want := range []string{"sing_box_sha=" + strings.Repeat("b", 64), "realm_sha=" + strings.Repeat("c", 64),
-		`--sing-box-url "https://panel.example.com/api/v1/agent/downloads/` + token + `/cores/sing-box/$arch"`} {
+		`--sing-box-url 'https://panel.example.com/api/v1/agent/downloads/` + token + `/cores/sing-box/'"$arch"`} {
 		if !bytes.Contains(body, []byte(want)) {
 			t.Fatalf("bootstrap is missing %q:\n%s", want, body)
 		}
