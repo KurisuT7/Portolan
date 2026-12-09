@@ -13,7 +13,10 @@ import (
 	"github.com/KurisuT7/Portolan/internal/model"
 )
 
-const MaxBatchProbeHistoryIDs = 200
+const (
+	MaxBatchProbeHistoryIDs     = 200
+	forwardOwnerLookupChunkSize = 500
+)
 
 func (s *Store) SaveForwardProbes(ctx context.Context, serverID string, probes []model.ForwardProbe) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -21,39 +24,105 @@ func (s *Store) SaveForwardProbes(ctx context.Context, serverID string, probes [
 		return err
 	}
 	defer tx.Rollback()
-	for _, probe := range probes {
-		if err := probe.Validate(); err != nil {
+
+	now := time.Now().UTC()
+	if len(probes) > 0 {
+		owners, err := loadForwardOwners(ctx, tx, probes)
+		if err != nil {
 			return err
 		}
-		var owner string
-		if err := tx.QueryRowContext(ctx, `SELECT ingress_server_id FROM forwards WHERE id=?`, probe.ForwardID).Scan(&owner); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO forward_probes
+		  (forward_id,server_id,checked_at,attempts,successes,latency_ms,jitter_ms,loss_percent,status,last_error)
+		  VALUES(?,?,?,?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, probe := range probes {
+			if err := probe.Validate(); err != nil {
+				return err
+			}
+			owner, ok := owners[probe.ForwardID]
+			if !ok {
 				return ErrNotFound
 			}
-			return err
+			if owner != serverID {
+				return errors.New("forward does not belong to authenticated agent")
+			}
+			checkedAt := probe.CheckedAt.UTC()
+			if checkedAt.IsZero() || checkedAt.After(now.Add(2*time.Minute)) {
+				checkedAt = now
+			}
+			if _, err := stmt.ExecContext(ctx, probe.ForwardID, serverID, checkedAt.Format(time.RFC3339Nano), probe.Attempts,
+				probe.Successes, probe.LatencyMS, probe.JitterMS, probe.LossPct, probe.Status, probe.LastError); err != nil {
+				return err
+			}
 		}
-		if owner != serverID {
-			return errors.New("forward does not belong to authenticated agent")
-		}
-		checkedAt := probe.CheckedAt.UTC()
-		if checkedAt.IsZero() || checkedAt.After(time.Now().UTC().Add(2*time.Minute)) {
-			checkedAt = time.Now().UTC()
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO forward_probes
-		  (forward_id,server_id,checked_at,attempts,successes,latency_ms,jitter_ms,loss_percent,status,last_error)
-		  VALUES(?,?,?,?,?,?,?,?,?,?)`, probe.ForwardID, serverID, checkedAt.Format(time.RFC3339Nano), probe.Attempts,
-			probe.Successes, probe.LatencyMS, probe.JitterMS, probe.LossPct, probe.Status, probe.LastError); err != nil {
+		if err := stmt.Close(); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM forward_probes WHERE checked_at < ?`, time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339Nano)); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM forward_probes WHERE checked_at < ?`, now.Add(-7*24*time.Hour).Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
+func loadForwardOwners(ctx context.Context, tx *sql.Tx, probes []model.ForwardProbe) (map[string]string, error) {
+	seen := make(map[string]struct{}, len(probes))
+	ids := make([]string, 0, len(probes))
+	for _, probe := range probes {
+		if strings.TrimSpace(probe.ForwardID) == "" {
+			continue
+		}
+		if _, ok := seen[probe.ForwardID]; ok {
+			continue
+		}
+		seen[probe.ForwardID] = struct{}{}
+		ids = append(ids, probe.ForwardID)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	owners := make(map[string]string, len(ids))
+	for start := 0; start < len(ids); start += forwardOwnerLookupChunkSize {
+		end := start + forwardOwnerLookupChunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		query := `SELECT id, ingress_server_id FROM forwards WHERE id IN (` + strings.Repeat("?,", len(chunk)-1) + `?)`
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, owner string
+			if err := rows.Scan(&id, &owner); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			owners[id] = owner
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return owners, nil
+}
+
 func (s *Store) LatestForwardProbes(ctx context.Context) ([]model.ForwardProbe, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.forward_id,p.server_id,p.checked_at,p.attempts,p.successes,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT p.forward_id,p.server_id,p.checked_at,p.attempts,p.successes,
 	  p.latency_ms,p.jitter_ms,p.loss_percent,p.status,p.last_error
 	  FROM forwards f JOIN forward_probes p ON p.id=(SELECT latest.id FROM forward_probes latest
 	  WHERE latest.forward_id=f.id ORDER BY latest.checked_at DESC,latest.id DESC LIMIT 1)
@@ -230,13 +299,13 @@ func (s *Store) GetForwardProbeHistory(ctx context.Context, forwardID string, fr
 		return ForwardProbeHistory{}, err
 	}
 	var exists int
-	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM forwards WHERE id=?`, forwardID).Scan(&exists); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, `SELECT 1 FROM forwards WHERE id=?`, forwardID).Scan(&exists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ForwardProbeHistory{}, ErrNotFound
 		}
 		return ForwardProbeHistory{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT checked_at,attempts,successes,latency_ms,jitter_ms,status
+	rows, err := s.readDB.QueryContext(ctx, `SELECT checked_at,attempts,successes,latency_ms,jitter_ms,status
 	  FROM forward_probes WHERE forward_id=? AND checked_at>=? AND checked_at<?
 	  ORDER BY checked_at`,
 		forwardID, from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano))
@@ -330,7 +399,7 @@ func (s *Store) GetForwardProbeHistories(ctx context.Context, forwardIDs []strin
 		args = []any{fromStr, toStr}
 	}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
