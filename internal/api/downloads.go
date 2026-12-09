@@ -2,14 +2,21 @@ package api
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/KurisuT7/Portolan/internal/cores"
 	"github.com/KurisuT7/Portolan/internal/model"
 )
 
@@ -54,13 +61,15 @@ case "$(uname -m)" in
 esac
 tmp=$(mktemp /tmp/portolan-bootstrap.XXXXXX)
 trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
-curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 -o "$tmp" '%[7]s/install-agent.sh'
-sh "$tmp" --panel '%[8]s' --token '%[9]s' \
-  --agent-url "%[7]s/portolan-agent-linux-$arch" --agent-sha256 "$agent_sha" \
-  --sing-box-url "%[7]s/cores/sing-box/$arch" --sing-box-sha256 "$sing_box_sha" \
-  --realm-url "%[7]s/cores/realm/$arch" --realm-sha256 "$realm_sha"
+curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 -o "$tmp" %[7]s
+sh "$tmp" --panel %[8]s --token %[9]s \
+  --agent-url %[10]s"$arch" --agent-sha256 "$agent_sha" \
+  --sing-box-url %[11]s"$arch" --sing-box-sha256 "$sing_box_sha" \
+  --realm-url %[12]s"$arch" --realm-sha256 "$realm_sha"
 `, agentAMD64, agentARM64, singBox.SHA256["amd64"], singBox.SHA256["arm64"], realm.SHA256["amd64"], realm.SHA256["arm64"],
-		downloadBase, baseURL, token)
+		shellQuote(downloadBase+"/install-agent.sh"), shellQuote(baseURL), shellQuote(token),
+		shellQuote(downloadBase+"/portolan-agent-linux-"), shellQuote(downloadBase+"/cores/sing-box/"),
+		shellQuote(downloadBase+"/cores/realm/"))
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(script))
@@ -70,9 +79,13 @@ func (s *Server) agentDownload(w http.ResponseWriter, r *http.Request) {
 	if !s.validEnrollmentDownload(w, r, r.PathValue("token")) {
 		return
 	}
+	if s.downloadsDir == "" {
+		writeError(w, http.StatusServiceUnavailable, "panel-hosted installation is not configured")
+		return
+	}
 	name := r.PathValue("name")
-	if name == "" || filepath.Base(name) != name || strings.ContainsAny(name, `\\/`) {
-		writeError(w, http.StatusBadRequest, "invalid download name")
+	if !allowedAgentDownload(name) {
+		writeError(w, http.StatusNotFound, "download is unavailable")
 		return
 	}
 	path := filepath.Join(s.downloadsDir, name)
@@ -85,6 +98,14 @@ func (s *Server) agentDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	http.ServeFile(w, r, path)
+}
+
+func allowedAgentDownload(name string) bool {
+	if name == "install-agent.sh" {
+		return true
+	}
+	arch, ok := strings.CutPrefix(name, "portolan-agent-linux-")
+	return ok && slices.Contains(cores.Arches, arch)
 }
 
 func (s *Server) validEnrollmentDownload(w http.ResponseWriter, r *http.Request, token string) bool {
@@ -102,16 +123,153 @@ func (s *Server) validEnrollmentDownload(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) externalURL(r *http.Request) string {
 	if s.publicURL != "" {
-		return s.publicURL
-	}
-	proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
-	if proto == "" {
-		proto = "https"
-	}
-	if r.Host == "" {
+		if validated, err := validatePublicURL(s.publicURL); err == nil {
+			return validated
+		}
 		return ""
 	}
-	return proto + "://" + r.Host
+	host := strings.TrimSpace(r.Host)
+	if !validHostPort(host) {
+		return ""
+	}
+	return s.forwardedProto(r) + "://" + host
+}
+
+func (s *Server) forwardedProto(r *http.Request) string {
+	address, err := netip.ParseAddr(remoteIP(r))
+	if err != nil || !s.trustedProxy(address) {
+		return "https"
+	}
+	for _, header := range r.Header.Values("X-Forwarded-Proto") {
+		for _, hop := range strings.Split(header, ",") {
+			hop = strings.TrimSpace(hop)
+			if hop == "" {
+				continue
+			}
+			if hop == "http" || hop == "https" {
+				return hop
+			}
+			return "https"
+		}
+	}
+	return "https"
+}
+
+func validatePublicURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, "?#") {
+		return "", errors.New("public URL must not include a query or fragment")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid public URL: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", errors.New("public URL must use http or https scheme")
+	}
+	if parsed.User != nil || parsed.Opaque != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("public URL must be an origin without userinfo, query, or fragment")
+	}
+	if strings.TrimRight(parsed.Path, "/") != "" {
+		return "", errors.New("public URL must not include a path")
+	}
+	if !validHostPort(parsed.Host) {
+		return "", errors.New("public URL has an invalid host")
+	}
+	return parsed.Scheme + "://" + parsed.Host, nil
+}
+
+func validHostPort(raw string) bool {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n/?#@\\") {
+		return false
+	}
+	parsed, err := url.Parse("https://" + raw)
+	if err != nil || parsed.Host != raw || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	var host, port string
+	if strings.HasPrefix(raw, "[") {
+		if strings.HasSuffix(raw, "]") {
+			host = raw[1 : len(raw)-1]
+		} else {
+			host, port, err = net.SplitHostPort(raw)
+			if err != nil || !isValidPort(port) {
+				return false
+			}
+		}
+		addr, err := netip.ParseAddr(host)
+		return err == nil && addr.Is6() && addr.Zone() == ""
+	}
+	if strings.Contains(raw, ":") {
+		host, port, err = net.SplitHostPort(raw)
+		if err != nil || !isValidPort(port) {
+			return false
+		}
+	} else {
+		host = raw
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Is4() && addr.Zone() == ""
+	}
+	return isValidHostname(host)
+}
+
+func isValidPort(port string) bool {
+	if port == "" || port[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	value, err := strconv.Atoi(port)
+	return err == nil && value >= 1 && value <= 65535
+}
+
+func isValidHostname(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" {
+		return false
+	}
+	labels := strings.Split(trimmed, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if !isASCIIAlnum(label[0]) || !isASCIIAlnum(label[len(label)-1]) {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !isASCIIAlnum(c) && c != '-' {
+				return false
+			}
+		}
+	}
+	last := labels[len(labels)-1]
+	allDigits := true
+	for i := 0; i < len(last); i++ {
+		if last[i] < '0' || last[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return !allDigits
+}
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 func fileSHA256(path string) (string, error) {

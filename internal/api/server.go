@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -101,10 +100,14 @@ func New(config Config) (*Server, error) {
 	if config.Releases == nil {
 		config.Releases = panelupdate.NewReleases()
 	}
+	publicURL, err := validatePublicURL(config.PublicURL)
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
 		store: config.Store, adminHash: sha256.Sum256([]byte(config.AdminToken)), secureCookies: config.SecureCookies,
 		logger: config.Logger, sessions: &sessionStore{sessions: map[string]session{}}, guard: newLoginGuard(),
-		trustedProxies: config.TrustedProxies, publicURL: strings.TrimRight(config.PublicURL, "/"),
+		trustedProxies: config.TrustedProxies, publicURL: publicURL,
 		downloadsDir: config.DownloadsDir, regionLookup: config.RegionLookup, geoIPProvider: config.GeoIPProvider,
 		cores: config.Cores, releases: config.Releases, updater: config.Updater, deployment: config.Deployment, web: config.Web,
 	}, nil
