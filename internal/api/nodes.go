@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -77,7 +76,7 @@ func (s *Server) createNodes(w http.ResponseWriter, r *http.Request) {
 		node := model.Node{ServerID: request.ServerID, Name: item.Name, Protocol: item.Protocol, ListenPort: item.ListenPort, Enabled: true}
 		profile, err := buildNode(server, &node, item.nodeSettings, nil)
 		if err != nil {
-			s.writeStoreError(w, prefixNodeError(index, len(request.Nodes), err))
+			s.writeStoreError(w, store.PrefixBatchNodeError(index, len(request.Nodes), err))
 			return
 		}
 		batch = append(batch, store.NodeCreate{Node: node, Profile: profile})
@@ -102,20 +101,6 @@ func (s *Server) createNodes(w http.ResponseWriter, r *http.Request) {
 		"items":      items,
 		"updated_at": createdAt,
 	})
-}
-
-func prefixNodeError(index, total int, err error) error {
-	if total <= 1 || err == nil {
-		return err
-	}
-	switch {
-	case errors.Is(err, store.ErrInvalidInput):
-		return fmt.Errorf("%w: 第 %d 个节点：%s", store.ErrInvalidInput, index+1, strings.TrimPrefix(err.Error(), store.ErrInvalidInput.Error()+": "))
-	case errors.Is(err, store.ErrConflict):
-		return fmt.Errorf("%w: 第 %d 个节点：%s", store.ErrConflict, index+1, strings.TrimPrefix(err.Error(), store.ErrConflict.Error()+": "))
-	default:
-		return err
-	}
 }
 
 // getNode returns the settings of a node without its credentials.

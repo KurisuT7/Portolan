@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -338,5 +340,484 @@ func TestTrafficFollowsEachServersCycle(t *testing.T) {
 	}
 	if _, err := f.store.UpdateServer(ctx, f.server, "Edge", "203.0.113.20", "", 32, nil); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("reset day 32 accepted: %v", err)
+	}
+}
+
+func TestTrafficSummaryMultipleDistinctResetDays(t *testing.T) {
+	t.Parallel()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(filepath.Join(t.TempDir(), "multi_cycle.db"), secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	ctx := context.Background()
+
+	type serverSetup struct {
+		id        string
+		nodeID    string
+		fwdID     string
+		resetDay  int
+		wantRX    int64
+		wantSince time.Time
+	}
+	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	setups := []serverSetup{
+		{resetDay: 1, wantRX: 400, wantSince: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)},
+		{resetDay: 10, wantRX: 300, wantSince: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)},
+		{resetDay: 15, wantRX: 100, wantSince: time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)},
+		{resetDay: 25, wantRX: 600, wantSince: time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)},
+	}
+
+	steps := []struct {
+		at    time.Time
+		bytes uint64
+	}{
+		{time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC), 200},
+		{time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC), 100},
+		{time.Date(2026, 10, 12, 12, 0, 0, 0, time.UTC), 200},
+		{time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC), 100},
+	}
+
+	for i := range setups {
+		srv, _, err := database.CreateServer(ctx, model.Server{
+			Name:            fmt.Sprintf("Edge-%d", i+1),
+			Address:         fmt.Sprintf("203.0.113.%d", i+10),
+			TrafficResetDay: setups[i].resetDay,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		node, err := database.CreateNode(ctx, model.Node{
+			ServerID: srv.ID, Name: "SS", Protocol: model.ProtocolShadowsocks, ListenPort: 24443, Enabled: true,
+			SS: &model.SSSpec{Method: "2022-blake3-aes-128-gcm", Password: "MDEyMzQ1Njc4OWFiY2RlZg=="},
+		}, "2022-blake3-aes-128-gcm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fwd, err := database.CreateForward(ctx, model.Forward{
+			IngressServerID: srv.ID, Name: "Fwd", ListenPort: 30443, Networks: []string{"tcp"},
+			TargetHost: "198.51.100.30", TargetPort: 443, Engine: model.ForwardRealm, Enabled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setups[i].id, setups[i].nodeID, setups[i].fwdID = srv.ID, node.ID, fwd.ID
+
+		var total uint64
+		for _, step := range steps {
+			if err := database.saveTrafficAt(ctx, srv.ID, report("boot-a", total, 0,
+				model.PortTraffic{Port: 24443, RX: total},
+				model.PortTraffic{Port: 30443, RX: total}), step.at); err != nil {
+				t.Fatal(err)
+			}
+			total += step.bytes
+			if err := database.saveTrafficAt(ctx, srv.ID, report("boot-a", total, 0,
+				model.PortTraffic{Port: 24443, RX: total},
+				model.PortTraffic{Port: 30443, RX: total}), step.at.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	summary, err := database.trafficSummaryAt(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := map[string]TrafficItem{}
+	for _, item := range summary.Items {
+		items[item.Kind+":"+item.ID] = item
+	}
+	for _, s := range setups {
+		for _, key := range []string{"server:" + s.id, "node:" + s.nodeID, "forward:" + s.fwdID} {
+			got, ok := items[key]
+			if !ok {
+				t.Fatalf("missing %s in summary", key)
+			}
+			if got.RX != s.wantRX || !got.Since.Equal(s.wantSince) || got.ServerID != s.id {
+				t.Fatalf("%s (reset day %d) = %#v, want RX=%d Since=%v ServerID=%s",
+					key, s.resetDay, got, s.wantRX, s.wantSince, s.id)
+			}
+		}
+	}
+}
+
+func TestTrafficSummaryMovedForwardAndMigrationRepair(t *testing.T) {
+	t.Parallel()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "moved_forward.db")
+	database, err := Open(dbPath, secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	serverA, _, err := database.CreateServer(ctx, model.Server{
+		Name: "Server A", Address: "203.0.113.1", TrafficResetDay: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverB, _, err := database.CreateServer(ctx, model.Server{
+		Name: "Server B", Address: "203.0.113.2", TrafficResetDay: 15,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwd, err := database.CreateForward(ctx, model.Forward{
+		IngressServerID: serverA.ID, Name: "Movable", ListenPort: 30443, Networks: []string{"tcp"},
+		TargetHost: "198.51.100.30", TargetPort: 443, Engine: model.ForwardRealm, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Record 2000 bytes on Sep 20 and 4000 bytes on Oct 2 while on server A.
+	var total uint64
+	for _, step := range []struct {
+		at    time.Time
+		bytes uint64
+	}{
+		{time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC), 2_000},
+		{time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC), 4_000},
+	} {
+		if err := database.saveTrafficAt(ctx, serverA.ID, report("boot-a", 0, 0, model.PortTraffic{Port: 30443, RX: total}), step.at); err != nil {
+			t.Fatal(err)
+		}
+		total += step.bytes
+		if err := database.saveTrafficAt(ctx, serverA.ID, report("boot-a", 0, 0, model.PortTraffic{Port: 30443, RX: total}), step.at.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	// Move the forward to server B without sending any new traffic reports on B.
+	moved := fwd
+	moved.IngressServerID = serverB.ID
+	if _, err := database.UpdateForward(ctx, fwd.ID, moved); err != nil {
+		t.Fatal(err)
+	}
+
+	var refServerID string
+	if err := database.db.QueryRowContext(ctx, `SELECT server_id FROM traffic_refs WHERE kind=? AND ref_id=?`, TrafficForward, fwd.ID).Scan(&refServerID); err != nil {
+		t.Fatal(err)
+	}
+	if refServerID != serverB.ID {
+		t.Fatalf("traffic_refs.server_id after UpdateForward = %q, want %q", refServerID, serverB.ID)
+	}
+
+	summary, err := database.trafficSummaryAt(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotForward TrafficItem
+	var found bool
+	for _, item := range summary.Items {
+		if item.Kind == TrafficForward && item.ID == fwd.ID {
+			gotForward, found = item, true
+		}
+	}
+	wantSinceB := time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC)
+	if !found || gotForward.ServerID != serverB.ID || gotForward.RX != 6_000 || !gotForward.Since.Equal(wantSinceB) {
+		t.Fatalf("moved forward summary = %#v (found=%v), want ServerID=%s RX=6000 Since=%v", gotForward, found, serverB.ID, wantSinceB)
+	}
+
+	// Simulate a forward moved prior to this fix by resetting traffic_refs.server_id back to A,
+	// then reopen the database so Store.migrate repairs it idempotently.
+	if _, err := database.db.ExecContext(ctx, `UPDATE traffic_refs SET server_id=? WHERE kind=? AND ref_id=?`, serverA.ID, TrafficForward, fwd.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(dbPath, secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+
+	if err := reopened.db.QueryRowContext(ctx, `SELECT server_id FROM traffic_refs WHERE kind=? AND ref_id=?`, TrafficForward, fwd.ID).Scan(&refServerID); err != nil {
+		t.Fatal(err)
+	}
+	if refServerID != serverB.ID {
+		t.Fatalf("traffic_refs.server_id after migrate = %q, want %q", refServerID, serverB.ID)
+	}
+	summary, err = reopened.trafficSummaryAt(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, item := range summary.Items {
+		if item.Kind == TrafficForward && item.ID == fwd.ID {
+			gotForward, found = item, true
+		}
+	}
+	if !found || gotForward.ServerID != serverB.ID || gotForward.RX != 6_000 || !gotForward.Since.Equal(wantSinceB) {
+		t.Fatalf("repaired forward summary = %#v (found=%v), want ServerID=%s RX=6000 Since=%v", gotForward, found, serverB.ID, wantSinceB)
+	}
+}
+
+func TestTrafficSummaryEmptyFleet(t *testing.T) {
+	t.Parallel()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(filepath.Join(t.TempDir(), "empty.db"), secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	summary, err := database.trafficSummaryAt(context.Background(), time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Items == nil || len(summary.Items) != 0 {
+		t.Fatalf("empty fleet summary = %#v, want non-nil empty slice", summary)
+	}
+}
+
+func TestTrafficSummaryBatchesLargeFleet(t *testing.T) {
+	t.Parallel()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(filepath.Join(t.TempDir(), "large.db"), secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	ctx := context.Background()
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	hour := now.Truncate(time.Hour).Unix()
+	createdAt := now.Add(-24 * time.Hour).Format(time.RFC3339Nano)
+
+	const totalServers = trafficSummaryBatchSize + 5
+	tx, err := database.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= totalServers; i++ {
+		serverID := fmt.Sprintf("srv_%04d", i)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO servers(id,name,address,traffic_reset_day,created_at) VALUES(?,?,?,?,?)`,
+			serverID, serverID, "203.0.113.1", (i%28)+1, createdAt); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		var refID int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO traffic_refs(kind,ref_id,server_id) VALUES(?,?,?) RETURNING id`,
+			TrafficServer, serverID, serverID).Scan(&refID); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO traffic_hourly(ref,hour,rx,tx) VALUES(?,?,?,?)`,
+			refID, hour, int64(i*10), int64(i*20)); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := database.trafficSummaryAt(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Items) != totalServers {
+		t.Fatalf("large fleet items = %d, want %d", len(summary.Items), totalServers)
+	}
+	first, last := summary.Items[0], summary.Items[totalServers-1]
+	if first.ID != "srv_0001" || first.RX != 10 || first.TX != 20 {
+		t.Fatalf("first item = %#v", first)
+	}
+	wantLastID := fmt.Sprintf("srv_%04d", totalServers)
+	if last.ID != wantLastID || last.RX != int64(totalServers*10) || last.TX != int64(totalServers*20) {
+		t.Fatalf("last item = %#v", last)
+	}
+}
+
+func TestTrafficSummaryQueryPlans(t *testing.T) {
+	t.Parallel()
+	f := newTrafficFixture(t)
+	ctx := context.Background()
+
+	explain := func(query string, args ...any) string {
+		t.Helper()
+		rows, err := f.store.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, detail)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	cyclePlan := explain(trafficSummaryCycleQuery(2), f.server, int64(0), "srv_other", int64(0))
+	if !strings.Contains(cyclePlan, "idx_traffic_refs_server") {
+		t.Fatalf("expected idx_traffic_refs_server in cycle query plan:\n%s", cyclePlan)
+	}
+	if !strings.Contains(cyclePlan, "SEARCH h USING PRIMARY KEY") {
+		t.Fatalf("expected PRIMARY KEY search on traffic_hourly in cycle query plan:\n%s", cyclePlan)
+	}
+
+	counterPlan := explain(`SELECT server_id,counter,rx_rate,tx_rate FROM traffic_counters WHERE observed_at>=?`,
+		f.baseTime.Format(time.RFC3339Nano))
+	if !strings.Contains(counterPlan, "idx_traffic_counters_observed_at") {
+		t.Fatalf("expected idx_traffic_counters_observed_at in counter query plan:\n%s", counterPlan)
+	}
+}
+
+func seedTrafficSummaryBenchmarkDB(tb testing.TB) (*Store, time.Time) {
+	tb.Helper()
+	secretVault, err := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	database, err := Open(filepath.Join(tb.TempDir(), "bench.db"), secretVault)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { _ = database.Close() })
+
+	ctx := context.Background()
+	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	baseHour := now.Truncate(time.Hour)
+	createdAt := now.Add(-60 * 24 * time.Hour).Format(time.RFC3339Nano)
+	recentObserved := now.Add(-30 * time.Second).Format(time.RFC3339Nano)
+	staleObserved := now.Add(-10 * time.Minute).Format(time.RFC3339Nano)
+
+	tx, err := database.db.BeginTx(ctx, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	const (
+		serverCount    = 20
+		nodesPerServer = 5
+		fwdsPerServer  = 4
+		hoursPerRef    = 612 // 20 servers * (1 + 5 + 4) refs * 612 hours = 122,400 rows
+	)
+
+	insertHour, err := tx.PrepareContext(ctx, `INSERT INTO traffic_hourly(ref,hour,rx,tx) VALUES(?,?,?,?)`)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer insertHour.Close()
+
+	for s := 1; s <= serverCount; s++ {
+		serverID := fmt.Sprintf("srv_%02d", s)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO servers(id,name,address,traffic_reset_day,created_at) VALUES(?,?,?,?,?)`,
+			serverID, fmt.Sprintf("Server %02d", s), fmt.Sprintf("203.0.113.%d", s), s, createdAt); err != nil {
+			tb.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO traffic_reports(server_id,reported_at,port_error) VALUES(?,?,?)`,
+			serverID, recentObserved, ""); err != nil {
+			tb.Fatal(err)
+		}
+
+		refs := []trafficRef{{kind: TrafficServer, id: serverID}}
+		for n := 1; n <= nodesPerServer; n++ {
+			nodeID := fmt.Sprintf("node_%02d_%02d", s, n)
+			port := 20000 + n
+			if _, err := tx.ExecContext(ctx, `INSERT INTO nodes(id,server_id,name,protocol,listen_port,enabled,profile,sealed_spec,created_at)
+				VALUES(?,?,?,?,?,1,'','',?)`, nodeID, serverID, fmt.Sprintf("Node %d", n), string(model.ProtocolShadowsocks), port, createdAt); err != nil {
+				tb.Fatal(err)
+			}
+			refs = append(refs, trafficRef{kind: TrafficNode, id: nodeID})
+		}
+		for f := 1; f <= fwdsPerServer; f++ {
+			fwdID := fmt.Sprintf("fwd_%02d_%02d", s, f)
+			port := 30000 + f
+			if _, err := tx.ExecContext(ctx, `INSERT INTO forwards(id,ingress_server_id,name,listen_port,engine,spec_json,created_at)
+				VALUES(?,?,?,?,?,'{}',?)`, fwdID, serverID, fmt.Sprintf("Fwd %d", f), port, string(model.ForwardRealm), createdAt); err != nil {
+				tb.Fatal(err)
+			}
+			refs = append(refs, trafficRef{kind: TrafficForward, id: fwdID})
+		}
+
+		if _, err := tx.ExecContext(ctx, `INSERT INTO traffic_counters(server_id,counter,epoch,rx,tx,rx_rate,tx_rate,observed_at)
+			VALUES(?,?,?,?,?,?,?,?)`, serverID, "if:eth0", "boot-1", 1_000_000, 2_000_000, 1000.0, 2000.0, recentObserved); err != nil {
+			tb.Fatal(err)
+		}
+		for n := 1; n <= nodesPerServer; n++ {
+			obs := recentObserved
+			if s%2 == 0 {
+				obs = staleObserved
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO traffic_counters(server_id,counter,epoch,rx,tx,rx_rate,tx_rate,observed_at)
+				VALUES(?,?,?,?,?,?,?,?)`, serverID, fmt.Sprintf("port:%d", 20000+n), "boot-1:1", 50_000, 80_000, 100.0, 200.0, obs); err != nil {
+				tb.Fatal(err)
+			}
+		}
+
+		for _, ref := range refs {
+			var refID int64
+			if err := tx.QueryRowContext(ctx, `INSERT INTO traffic_refs(kind,ref_id,server_id) VALUES(?,?,?) RETURNING id`,
+				ref.kind, ref.id, serverID).Scan(&refID); err != nil {
+				tb.Fatal(err)
+			}
+			for h := 0; h < hoursPerRef; h++ {
+				hour := baseHour.Add(-time.Duration(h) * time.Hour).Unix()
+				if _, err := insertHour.ExecContext(ctx, refID, hour, 1024, 2048); err != nil {
+					tb.Fatal(err)
+				}
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		tb.Fatal(err)
+	}
+	return database, now
+}
+
+func BenchmarkTrafficSummary(b *testing.B) {
+	database, now := seedTrafficSummaryBenchmarkDB(b)
+	ctx := context.Background()
+
+	// Sanity check row count and result size before timing.
+	var totalRows int
+	if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic_hourly`).Scan(&totalRows); err != nil {
+		b.Fatal(err)
+	}
+	if totalRows != 122_400 {
+		b.Fatalf("traffic_hourly rows = %d, want 122400", totalRows)
+	}
+	summary, err := database.trafficSummaryAt(ctx, now)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if len(summary.Items) != 200 {
+		b.Fatalf("summary items = %d, want 200", len(summary.Items))
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := database.trafficSummaryAt(ctx, now); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

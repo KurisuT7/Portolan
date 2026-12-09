@@ -8,7 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,10 +27,13 @@ var (
 )
 
 type Store struct {
-	wakeMu  sync.Mutex
-	waiters map[string]map[chan struct{}]struct{}
-	db      *sql.DB
-	vault   *vault.Vault
+	wakeMu    sync.Mutex
+	waiters   map[string]map[chan struct{}]struct{}
+	pruneMu   sync.Mutex
+	lastPrune time.Time
+	db        *sql.DB
+	readDB    *sql.DB
+	vault     *vault.Vault
 }
 
 type NodeSummary struct {
@@ -99,21 +103,78 @@ type AgentNetworkUpdate struct {
 	EgressIPv6     bool
 }
 
+type AgentAuthState struct {
+	IPv4Address string
+	IPv6Address string
+	EgressIPv4  bool
+	EgressIPv6  bool
+	Region      string
+	AgentStatus string
+	LastSeenAt  time.Time
+}
+
+const (
+	writerDSNParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+	readerDSNParams = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=query_only(1)"
+)
+
+func appendDSNParams(path, params string) string {
+	if strings.Contains(path, "?") {
+		return path + "&" + params
+	}
+	return path + "?" + params
+}
+
+func isMemoryDatabase(path string) bool {
+	return path == "" ||
+		path == ":memory:" ||
+		strings.HasPrefix(path, ":memory:?") ||
+		strings.HasPrefix(path, "file::memory:") ||
+		strings.Contains(path, "mode=memory")
+}
+
 func Open(path string, secretVault *vault.Vault) (*Store, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	db, err := sql.Open("sqlite", appendDSNParams(path, writerDSNParams))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	store := &Store{db: db, vault: secretVault}
+	db.SetMaxIdleConns(1)
+	store := &Store{db: db, readDB: db, vault: secretVault}
 	if err := store.migrate(context.Background()); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
+	}
+	if !isMemoryDatabase(path) {
+		readDB, err := sql.Open("sqlite", appendDSNParams(path, readerDSNParams))
+		if err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		readMaxConns := max(4, runtime.NumCPU())
+		readDB.SetMaxOpenConns(readMaxConns)
+		readDB.SetMaxIdleConns(readMaxConns)
+		if err := readDB.PingContext(context.Background()); err != nil {
+			_ = readDB.Close()
+			_ = db.Close()
+			return nil, err
+		}
+		store.readDB = readDB
 	}
 	return store, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	var readErr error
+	if s.readDB != nil && s.readDB != s.db {
+		readErr = s.readDB.Close()
+	}
+	var writeErr error
+	if s.db != nil {
+		writeErr = s.db.Close()
+	}
+	return errors.Join(readErr, writeErr)
+}
 
 func randomID(prefix string) (string, error) {
 	b := make([]byte, 10)
@@ -147,8 +208,4 @@ func contains(value, needle string) bool {
 		}
 	}
 	return false
-}
-
-func (s NodeSummary) String() string {
-	return fmt.Sprintf("%s/%s:%d", s.ServerID, s.Protocol, s.ListenPort)
 }

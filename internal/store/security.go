@@ -15,7 +15,7 @@ const totpSealContext = "admin-totp"
 // last accepted time step. enabled is false when two-step verification is off.
 func (s *Store) AdminTOTP(ctx context.Context) (secret string, lastStep int64, enabled bool, err error) {
 	var sealed string
-	err = s.db.QueryRowContext(ctx, `SELECT sealed_secret,last_step FROM admin_totp WHERE id=1`).Scan(&sealed, &lastStep)
+	err = s.readDB.QueryRowContext(ctx, `SELECT sealed_secret,last_step FROM admin_totp WHERE id=1`).Scan(&sealed, &lastStep)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, false, nil
 	}

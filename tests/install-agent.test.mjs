@@ -83,3 +83,11 @@ test("installer adds the nft command for port traffic without enabling the nftab
   assert.doesNotMatch(installer, /systemctl [^\n]*nftables/);
   assert.ok(block.index < installer.indexOf("systemctl restart portolan-agent.service"), "nft must be in place before the Agent starts");
 });
+
+test("installer creates /etc/portolan and runtime directories without group-write access", async () => {
+  const installer = await readFile(new URL("../scripts/install-agent.sh", import.meta.url), "utf8");
+
+  assert.match(installer, /^install -d -o root -g portolan -m 0750 \/etc\/portolan$/m);
+  assert.match(installer, /^install -d -o root -g portolan -m 2750 \/etc\/portolan\/runtime$/m);
+  assert.doesNotMatch(installer, /install -d[^\n]*-m [0-7]?[0-7][2367][0-7]\b[^\n]*\/etc\/portolan/);
+});

@@ -28,10 +28,10 @@ sudo sh install-panel.sh --public-url https://panel.example.com
 | `/usr/local/lib/portolan-panel/install-panel.sh` | 安装脚本，在线更新时使用 |
 | `/usr/local/lib/portolan-panel/downloads/` | 提供给节点服务器的 Agent（amd64、arm64）和安装器 |
 | `/etc/portolan-panel/panel.env` | 配置和密钥，`root` 所有，权限 `0600` |
-| `/var/lib/portolan-panel/` | 数据库 `portolan.db`、核心压缩包 `cores/`、升级前的数据库副本 `backups/` |
+| `/var/lib/portolan-panel/` | 数据库 `portolan.db`、核心压缩包 `cores/` |
 | `/etc/systemd/system/portolan-panel.service` | systemd 服务，以 `portolan-panel` 系统账号运行 |
 | `/etc/systemd/system/portolan-panel-update.path`、`portolan-panel-update.service` | 在线更新，见[升级与回退](#升级与回退) |
-| `/var/lib/portolan-panel-update/` | 最近一次在线更新的结果，`root` 所有 |
+| `/var/lib/portolan-panel-update/` | 最近一次在线更新的结果和升级前的数据库副本 `backups/`，`root` 所有 |
 
 首次安装时脚本生成主密钥和管理员令牌，并在结束时打印管理员令牌。面板默认监听
 `127.0.0.1:8088`，不直接暴露在公网。检查运行状态：
@@ -47,8 +47,8 @@ curl http://127.0.0.1:8088/healthz
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf portolan_0.4.4_linux_amd64.tar.gz
-sudo sh portolan_0.4.4_linux_amd64/install-panel.sh --public-url https://panel.example.com
+tar -xzf portolan_0.4.5_linux_amd64.tar.gz
+sudo sh portolan_0.4.5_linux_amd64/install-panel.sh --public-url https://panel.example.com
 ```
 
 从解压目录运行时，脚本安装该目录里的文件。
@@ -60,7 +60,7 @@ sudo sh portolan_0.4.4_linux_amd64/install-panel.sh --public-url https://panel.e
 
 ```bash
 mkdir portolan && cd portolan
-curl -fsSLO https://raw.githubusercontent.com/KurisuT7/Portolan/v0.4.4/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/KurisuT7/Portolan/v0.4.5/compose.yaml
 printf 'PORTOLAN_MASTER_KEY=%s\nPORTOLAN_ADMIN_TOKEN=%s\nPORTOLAN_PUBLIC_URL=https://panel.example.com\n' \
   "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" > panel.env
 chmod 600 panel.env
@@ -247,7 +247,7 @@ Docker 部署的面板不能自己换镜像，控制台会给出要改的镜像�
 
 手动升级时再次运行最新的 `install-panel.sh`。脚本停止面板，把当前二进制和数据库复制一份，
 安装新版本并检查 `/healthz`；新版本没有正常启动时自动换回原来的二进制、服务文件和数据库。
-升级成功后，升级前的数据库副本仍保留在 `/var/lib/portolan-panel/backups/`，确认无误后可以
+升级成功后，升级前的数据库副本仍保留在 `/var/lib/portolan-panel-update/backups/`，确认无误后可以
 删除。
 
 需要回到旧版本时运行 `sudo sh install-panel.sh --version v0.1.0`（换成目标版本）。如果新版本

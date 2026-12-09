@@ -3,9 +3,11 @@ package apply
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,28 +56,37 @@ func realmForward(id string, port uint16) model.Forward {
 
 // procFixture creates a /proc layout in which pid 42 holds the given socket
 // inodes and the network tables contain the given lines.
-func procFixture(t *testing.T, inodes []string, tables map[string][]string) string {
-	t.Helper()
-	root := t.TempDir()
+func procFixture(tb testing.TB, inodes []string, tables map[string][]string) string {
+	tb.Helper()
+	root := tb.TempDir()
 	fd := filepath.Join(root, "42", "fd")
 	if err := os.MkdirAll(fd, 0o700); err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	for index, inode := range inodes {
-		if err := os.Symlink("socket:["+inode+"]", filepath.Join(fd, string(rune('3'+index)))); err != nil {
-			t.Skipf("symlink unavailable: %v", err)
+		if err := os.Symlink("socket:["+inode+"]", filepath.Join(fd, strconv.Itoa(3+index))); err != nil {
+			tb.Skipf("symlink unavailable: %v", err)
 		}
 	}
 	if err := os.MkdirAll(filepath.Join(root, "net"), 0o700); err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	header := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode"
 	for name, lines := range tables {
 		if err := os.WriteFile(filepath.Join(root, "net", name), []byte(strings.Join(append([]string{header}, lines...), "\n")+"\n"), 0o600); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 	}
 	return root
+}
+
+func procNetLine(slot int, ipv6 bool, port uint16, state, inode string) string {
+	addr := "00000000"
+	if ipv6 {
+		addr = "00000000000000000000000000000000"
+	}
+	return fmt.Sprintf("%4d: %s:%04X %s:0000 %s 00000000:00000000 00:00000000 00000000 998 0 %s 1 0000000000000000",
+		slot, addr, port, addr, state, inode)
 }
 
 func TestPlanOnlyChangesAffectedServices(t *testing.T) {
@@ -169,6 +180,156 @@ func TestActivationRequiresOwnedListeners(t *testing.T) {
 	err := activateServices(context.Background(), o, plan, listeners)
 	if err == nil || !strings.Contains(err.Error(), "is not listening on udp port 20001") {
 		t.Fatalf("missing UDP socket accepted: %v", err)
+	}
+}
+
+func TestMissingListenerMatchesMultipleNetworksAndAddressFamilies(t *testing.T) {
+	inodes := []string{"1001", "1002", "1003", "1004", "1005"}
+	root := procFixture(t, inodes, map[string][]string{
+		"tcp": {
+			"malformed short line",
+			"   0: 00000000:ZZZZ 00000000:0000 0A 00000000:00000000 00:00000000 00000000 998 0 1001 1 0000000000000000",
+			procNetLine(1, false, 20001, "0A", "1001"),
+			procNetLine(2, false, 20005, "01", "1005"), // established, not listening
+		},
+		"tcp6": {
+			procNetLine(0, true, 20002, "0A", "1002"),
+			procNetLine(1, true, 20006, "0A", "9999"), // owned by another process
+		},
+		"udp": {
+			procNetLine(0, false, 20003, "07", "1003"),
+		},
+		"udp6": {
+			procNetLine(0, true, 20004, "01", "1004"),
+		},
+	})
+
+	all := []listener{
+		{"tcp", 20001},
+		{"tcp", 20002},
+		{"udp", 20003},
+		{"udp", 20004},
+	}
+	missing, err := missingListener(root, 42, all)
+	if err != nil || missing != nil {
+		t.Fatalf("all owned listeners = (%#v, %v), want (nil, nil)", missing, err)
+	}
+
+	// Empty expected returns early without inspecting procfs.
+	missing, err = missingListener(filepath.Join(root, "does-not-exist"), 42, nil)
+	if err != nil || missing != nil {
+		t.Fatalf("empty expected = (%#v, %v), want (nil, nil)", missing, err)
+	}
+
+	// Returns the first missing listener (non-listening TCP state 01 is ignored).
+	withMissing := []listener{
+		{"tcp", 20001},
+		{"tcp", 20005},
+		{"tcp", 20006},
+	}
+	missing, err = missingListener(root, 42, withMissing)
+	if err != nil || missing == nil || *missing != (listener{"tcp", 20005}) {
+		t.Fatalf("non-listening TCP = (%#v, %v), want tcp:20005", missing, err)
+	}
+
+	// Foreign-owned socket is reported missing.
+	missing, err = missingListener(root, 42, []listener{{"tcp", 20006}, {"udp", 20003}})
+	if err != nil || missing == nil || *missing != (listener{"tcp", 20006}) {
+		t.Fatalf("foreign TCP = (%#v, %v), want tcp:20006", missing, err)
+	}
+}
+
+func TestMissingListenerHandlesMissingAddressFamiliesAndReadErrors(t *testing.T) {
+	t.Run("ipv4-only host", func(t *testing.T) {
+		root := procFixture(t, []string{"1001", "1002"}, map[string][]string{
+			"tcp": {procNetLine(0, false, 20001, "0A", "1001")},
+			"udp": {procNetLine(0, false, 20002, "07", "1002")},
+		})
+		missing, err := missingListener(root, 42, []listener{{"tcp", 20001}, {"udp", 20002}})
+		if err != nil || missing != nil {
+			t.Fatalf("ipv4-only = (%#v, %v), want (nil, nil)", missing, err)
+		}
+	})
+
+	t.Run("ipv6-only host", func(t *testing.T) {
+		root := procFixture(t, []string{"1001", "1002"}, map[string][]string{
+			"tcp6": {procNetLine(0, true, 20001, "0A", "1001")},
+			"udp6": {procNetLine(0, true, 20002, "07", "1002")},
+		})
+		missing, err := missingListener(root, 42, []listener{{"tcp", 20001}, {"udp", 20002}})
+		if err != nil || missing != nil {
+			t.Fatalf("ipv6-only = (%#v, %v), want (nil, nil)", missing, err)
+		}
+	})
+
+	t.Run("no net tables present", func(t *testing.T) {
+		root := procFixture(t, []string{"1001"}, nil)
+		missing, err := missingListener(root, 42, []listener{{"tcp", 20001}})
+		if err != nil || missing == nil || *missing != (listener{"tcp", 20001}) {
+			t.Fatalf("no tables = (%#v, %v), want tcp:20001", missing, err)
+		}
+	})
+
+	t.Run("non-ENOENT read error is propagated", func(t *testing.T) {
+		root := procFixture(t, []string{"1001"}, nil)
+		if err := os.Mkdir(filepath.Join(root, "net", "tcp"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := missingListener(root, 42, []listener{{"tcp", 20001}}); err == nil {
+			t.Fatal("expected read error for directory at proc/net/tcp")
+		}
+	})
+}
+
+func BenchmarkMissingListener(b *testing.B) {
+	const (
+		listenerCount = 50
+		hostSockets   = 2000
+	)
+	var (
+		inodes   []string
+		expected []listener
+		tcp      []string
+		tcp6     []string
+		udp      []string
+		udp6     []string
+	)
+	for i := range hostSockets {
+		inode := strconv.Itoa(50000 + i)
+		port := uint16(30000 + (i % 10000))
+		tcp = append(tcp, procNetLine(i, false, port, "01", inode))
+		tcp6 = append(tcp6, procNetLine(i, true, port, "01", inode))
+		udp = append(udp, procNetLine(i, false, port, "07", inode))
+		udp6 = append(udp6, procNetLine(i, true, port, "07", inode))
+	}
+	for i := range listenerCount {
+		port := uint16(20000 + i)
+		tcpInode := strconv.Itoa(1000 + i*2)
+		udpInode := strconv.Itoa(1001 + i*2)
+		inodes = append(inodes, tcpInode, udpInode)
+		expected = append(expected, listener{"tcp", port}, listener{"udp", port})
+		if i%2 == 0 {
+			tcp = append(tcp, procNetLine(hostSockets+i, false, port, "0A", tcpInode))
+			udp = append(udp, procNetLine(hostSockets+i, false, port, "07", udpInode))
+		} else {
+			tcp6 = append(tcp6, procNetLine(hostSockets+i, true, port, "0A", tcpInode))
+			udp6 = append(udp6, procNetLine(hostSockets+i, true, port, "07", udpInode))
+		}
+	}
+	root := procFixture(b, inodes, map[string][]string{
+		"tcp":  tcp,
+		"tcp6": tcp6,
+		"udp":  udp,
+		"udp6": udp6,
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		missing, err := missingListener(root, 42, expected)
+		if err != nil || missing != nil {
+			b.Fatalf("missingListener = (%#v, %v), want (nil, nil)", missing, err)
+		}
 	}
 }
 

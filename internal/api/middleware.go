@@ -34,6 +34,8 @@ func (s *Server) withAdmin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+const agentHeartbeatThrottle = 30 * time.Second
+
 func (s *Server) withAgent(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		serverID := r.Header.Get("X-Portolan-Server-ID")
@@ -42,7 +44,7 @@ func (s *Server) withAgent(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "agent authentication required")
 			return
 		}
-		valid, err := s.store.AuthenticateAgent(r.Context(), serverID, strings.TrimPrefix(authorization, "Bearer "))
+		authState, valid, err := s.store.AuthenticateAgent(r.Context(), serverID, strings.TrimPrefix(authorization, "Bearer "))
 		if err != nil {
 			s.internalError(w, err)
 			return
@@ -66,32 +68,50 @@ func (s *Server) withAgent(next http.HandlerFunc) http.HandlerFunc {
 			}
 			ipv4Address, ipv6Address := agentPublicAddresses(addressCandidates)
 			egressIPv4, egressIPv6 := agentEgressFamilies(egressCandidates)
-			updated, err := s.store.UpdateAgentNetwork(r.Context(), serverID, store.AgentNetworkUpdate{
-				AddressesKnown: addressesKnown,
-				IPv4Address:    ipv4Address,
-				IPv6Address:    ipv6Address,
-				EgressKnown:    egressKnown,
-				EgressIPv4:     egressIPv4,
-				EgressIPv6:     egressIPv6,
-			})
-			if err != nil {
-				s.internalError(w, err)
-				return
+			region := authState.Region
+			networkChanged := (addressesKnown && (authState.IPv4Address != ipv4Address || authState.IPv6Address != ipv6Address)) ||
+				(egressKnown && (authState.EgressIPv4 != egressIPv4 || authState.EgressIPv6 != egressIPv6))
+			if networkChanged {
+				updated, err := s.store.UpdateAgentNetwork(r.Context(), serverID, store.AgentNetworkUpdate{
+					AddressesKnown: addressesKnown,
+					IPv4Address:    ipv4Address,
+					IPv6Address:    ipv6Address,
+					EgressKnown:    egressKnown,
+					EgressIPv4:     egressIPv4,
+					EgressIPv6:     egressIPv6,
+				})
+				if err != nil {
+					s.internalError(w, err)
+					return
+				}
+				region = updated.Region
 			}
-			if updated.Region == "" {
+			if region == "" {
 				lookupAddress := ipv4Address
 				if lookupAddress == "" {
 					lookupAddress = ipv6Address
 				}
-				s.lookupAndSetBlankRegion(r.Context(), serverID, lookupAddress)
+				if lookupAddress != "" {
+					s.lookupAndSetBlankRegion(r.Context(), serverID, lookupAddress)
+				}
 			}
 		}
-		if err := s.store.TouchAgent(r.Context(), serverID); err != nil {
-			s.internalError(w, err)
-			return
+		if shouldTouchAgent(authState, time.Now().UTC()) {
+			if err := s.store.TouchAgent(r.Context(), serverID); err != nil {
+				s.internalError(w, err)
+				return
+			}
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), agentContextKey{}, serverID)))
 	}
+}
+
+func shouldTouchAgent(state store.AgentAuthState, now time.Time) bool {
+	if state.AgentStatus != "online" || state.LastSeenAt.IsZero() {
+		return true
+	}
+	age := now.Sub(state.LastSeenAt)
+	return age < 0 || age >= agentHeartbeatThrottle
 }
 
 func agentHeader(r *http.Request, name string) (string, bool) {
