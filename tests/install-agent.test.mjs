@@ -91,3 +91,37 @@ test("installer creates /etc/portolan and runtime directories without group-writ
   assert.match(installer, /^install -d -o root -g portolan -m 2750 \/etc\/portolan\/runtime$/m);
   assert.doesNotMatch(installer, /install -d[^\n]*-m [0-7]?[0-7][2367][0-7]\b[^\n]*\/etc\/portolan/);
 });
+
+test("systemd units and installer keep start-limit and stop-timeout tuning in sync", async () => {
+  const [installer, agentUnit, singBoxUnit, realmUnit] = await Promise.all([
+    readFile(new URL("../scripts/install-agent.sh", import.meta.url), "utf8"),
+    readFile(new URL("../ops/systemd/portolan-agent.service", import.meta.url), "utf8"),
+    readFile(new URL("../ops/systemd/portolan-sing-box.service", import.meta.url), "utf8"),
+    readFile(new URL("../ops/systemd/portolan-realm@.service", import.meta.url), "utf8"),
+  ]);
+
+  const embeddedAgent = installer.match(
+    /cat >\/etc\/systemd\/system\/portolan-agent\.service <<'EOF'\n([\s\S]*?)\nEOF/,
+  );
+  const embeddedSingBox = installer.match(
+    /cat >\/etc\/systemd\/system\/portolan-sing-box\.service <<'EOF'\n([\s\S]*?)\nEOF/,
+  );
+  const embeddedRealm = installer.match(
+    /cat >\/etc\/systemd\/system\/portolan-realm@\.service <<'EOF'\n([\s\S]*?)\nEOF/,
+  );
+
+  assert.ok(embeddedAgent && embeddedSingBox && embeddedRealm, "installer must embed all three systemd units");
+
+  assert.match(agentUnit, /^TimeoutStopSec=6min$/m);
+  assert.match(embeddedAgent[1], /^TimeoutStopSec=6min$/m);
+
+  for (const [label, content] of [
+    ["ops sing-box", singBoxUnit],
+    ["embedded sing-box", embeddedSingBox[1]],
+    ["ops realm", realmUnit],
+    ["embedded realm", embeddedRealm[1]],
+  ]) {
+    assert.match(content, /^StartLimitIntervalSec=120$/m, `${label} must set StartLimitIntervalSec=120`);
+    assert.match(content, /^StartLimitBurst=10$/m, `${label} must set StartLimitBurst=10`);
+  }
+});

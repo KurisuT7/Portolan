@@ -88,6 +88,57 @@ write_status() {
   mv -f "$status_tmp" "$status_dir/status.json"
 }
 
+is_release_tag() {
+  printf '%s\n' "$1" | grep -Eq '^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'
+}
+
+# Mirrors panelupdate.Newer: only plain vX.Y.Z release tags are comparable, so
+# dev or unknown builds are never auto-upgraded.
+version_newer() {
+  is_release_tag "$1" || return 1
+  is_release_tag "$2" || return 1
+  old_ifs=$IFS
+  IFS=.
+  set -- ${1#v} ${2#v}
+  IFS=$old_ifs
+  if [ "$1" -ne "$4" ]; then
+    [ "$1" -gt "$4" ]
+    return $?
+  fi
+  if [ "$2" -ne "$5" ]; then
+    [ "$2" -gt "$5" ]
+    return $?
+  fi
+  [ "$3" -gt "$6" ]
+}
+
+remove_request_file() {
+  if [ -d "$state_dir" ] && [ ! -L "$state_dir" ] && [ -f "$request_file" ] && [ ! -L "$request_file" ]; then
+    rm -f -- "$request_file" || true
+  fi
+}
+
+strip_quotes() {
+  val=$(printf '%s' "$1" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  case "$val" in
+    \"*\") val=${val#\"}; val=${val%\"} ;;
+    \'*\') val=${val#\'}; val=${val%\'} ;;
+  esac
+  printf '%s' "$val"
+}
+
+normalize_health_listen() {
+  val=$(strip_quotes "$1")
+  val=${val:-127.0.0.1:8088}
+  case "$val" in
+    :*) printf '127.0.0.1%s' "$val" ;;
+    0.0.0.0:*) printf '127.0.0.1:%s' "${val#0.0.0.0:}" ;;
+    \[::\]:*) printf '[::1]:%s' "${val#\[::\]:}" ;;
+    \[0:0:0:0:0:0:0:0\]:*) printf '[::1]:%s' "${val#\[0:0:0:0:0:0:0:0\]:}" ;;
+    *) printf '%s' "$val" ;;
+  esac
+}
+
 # The unprivileged panel writes the request, so only a plain release tag newer
 # than the installed panel is accepted, and the release is downloaded and
 # verified exactly as in a manual upgrade. The whole run happens inside this
@@ -96,35 +147,45 @@ write_status() {
 apply_update_request() {
   [ -d "$state_dir" ] && [ ! -L "$state_dir" ] || exit 0
   [ -f "$request_file" ] && [ ! -L "$request_file" ] || exit 0
+  trap remove_request_file EXIT HUP INT TERM
+  [ -x "$prefix/portolan-panel" ] || die "the panel is not installed"
   target=$(head -c 32 "$request_file" | head -n 1)
   current=$("$prefix/portolan-panel" version 2>/dev/null || true)
   case "$current" in ""|*[!A-Za-z0-9._-]*) current=unknown ;; esac
-  if ! printf '%s\n' "$target" | grep -Eq '^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'; then
-    rm -f -- "$request_file" || true
+  if ! is_release_tag "$target"; then
+    remove_request_file
     die "ignoring an update request that is not a release tag"
   fi
-  if [ "$target" = "$current" ] || [ "$(printf '%s\n%s\n' "$current" "$target" | sort -V | tail -n 1)" != "$target" ]; then
-    rm -f -- "$request_file" || true
+  if ! version_newer "$target" "$current"; then
+    remove_request_file
     printf 'Ignoring the request for %s: %s is installed.\n' "$target" "$current"
     exit 0
   fi
   install -d -o root -g root -m 0755 "$status_dir"
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   write_status running "$current" "$target" "$started" ""
-  rm -f -- "$request_file" || true
+  remove_request_file
   result=failed
   if sh "$prefix/install-panel.sh" --version "$target" &&
-    [ "$("$prefix/portolan-panel" version 2>/dev/null)" = "$target" ]; then
+    [ "$("$prefix/portolan-panel" version 2>/dev/null || true)" = "$target" ]; then
     result=succeeded
   fi
   write_status "$result" "$current" "$target" "$started" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  [ "$result" = succeeded ] || die "the update to $target failed; $current is still installed"
+  if [ "$result" != succeeded ]; then
+    installed_now=$("$prefix/portolan-panel" version 2>/dev/null || true)
+    if [ "$installed_now" = "$current" ] && systemctl is-active --quiet portolan-panel.service; then
+      die "the update to $target failed; $current is still running"
+    fi
+    if [ "$installed_now" = "$current" ]; then
+      die "the update to $target failed; $current was restored on disk but portolan-panel.service is not active"
+    fi
+    die "the update to $target failed; expected $current after rollback, found ${installed_now:-unknown}"
+  fi
   printf 'Updated the panel from %s to %s.\n' "$current" "$target"
   exit 0
 }
 
 if [ "$apply_request" = true ]; then
-  [ -x "$prefix/portolan-panel" ] || die "the panel is not installed"
   apply_update_request
 fi
 
@@ -225,8 +286,10 @@ EOF
 elif [ -n "$public_url" ] && ! grep -q "^PORTOLAN_PUBLIC_URL=$public_url\$" "$env_file"; then
   printf 'Keeping the existing %s; edit PORTOLAN_PUBLIC_URL there to change the address.\n' "$env_file"
 fi
-listen=$(sed -n 's/^PORTOLAN_LISTEN=//p' "$env_file" | tail -n 1)
+raw_listen=$(sed -n 's/^PORTOLAN_LISTEN=//p' "$env_file" | tail -n 1)
+listen=$(strip_quotes "$raw_listen")
 listen=${listen:-127.0.0.1:8088}
+health_listen=$(normalize_health_listen "$raw_listen")
 
 backup_state_file() {
   src=$1
@@ -254,6 +317,13 @@ if [ -x "$prefix/portolan-panel" ]; then
   rm -rf -- "$previous"
   cp -a "$prefix" "$previous"
   [ ! -f "$unit" ] || cp -p "$unit" "$previous/portolan-panel.service.installed"
+  for file in $update_units; do
+    if [ -f "/etc/systemd/system/$file" ]; then
+      cp -p "/etc/systemd/system/$file" "$previous/$file.installed"
+    else
+      : >"$previous/$file.absent"
+    fi
+  done
   if [ -L "$state_dir" ]; then
     die "refusing to use symlinked state directory: $state_dir"
   fi
@@ -274,52 +344,85 @@ if [ -x "$prefix/portolan-panel" ]; then
   fi
 fi
 
-install -d -o root -g root -m 0755 "$prefix" "$prefix/downloads"
-install -o root -g root -m 0755 "$source_dir/portolan-panel" "$prefix/portolan-panel"
-install -o root -g root -m 0755 "$source_dir/portolan-runtime-import" "$prefix/portolan-runtime-import"
-install -o root -g root -m 0755 "$source_dir/install-panel.sh" "$prefix/install-panel.sh"
-for file in install-agent.sh portolan-agent-linux-amd64 portolan-agent-linux-arm64; do
-  install -o root -g root -m 0755 "$source_dir/downloads/$file" "$prefix/downloads/$file"
-done
-install -o root -g root -m 0644 "$source_dir/portolan-panel.service" "$unit"
-for file in $update_units; do
-  install -o root -g root -m 0644 "$source_dir/$file" "/etc/systemd/system/$file"
-done
-install -d -o root -g root -m 0755 "$status_dir"
-systemctl daemon-reload
-systemctl enable portolan-panel.service >/dev/null
-systemctl enable --now portolan-panel-update.path >/dev/null 2>&1
-systemctl restart portolan-panel.service
+rollback_upgrade() {
+  reason=$1
+  if [ -z "$previous" ]; then
+    die "$reason. Check: journalctl -u portolan-panel"
+  fi
+  systemctl stop portolan-panel.service >/dev/null 2>&1 || true
+  rm -rf -- "$prefix"
+  mv "$previous" "$prefix"
+  units_changed=false
+  if [ -f "$prefix/portolan-panel.service.installed" ]; then
+    mv "$prefix/portolan-panel.service.installed" "$unit"
+    units_changed=true
+  fi
+  for file in $update_units; do
+    if [ -f "$prefix/$file.installed" ]; then
+      mv "$prefix/$file.installed" "/etc/systemd/system/$file"
+      units_changed=true
+    elif [ -f "$prefix/$file.absent" ]; then
+      systemctl disable --now "$file" >/dev/null 2>&1 || true
+      rm -f -- "/etc/systemd/system/$file" "$prefix/$file.absent"
+      units_changed=true
+    fi
+  done
+  if [ "$units_changed" = true ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  if [ -f /etc/systemd/system/portolan-panel-update.path ]; then
+    systemctl enable --now portolan-panel-update.path >/dev/null 2>&1 || true
+  fi
+  if [ -n "$backup" ]; then
+    if [ ! -d "$state_dir" ] || [ -L "$state_dir" ]; then
+      die "refusing to restore database into invalid state directory: $state_dir"
+    fi
+    rm -f -- "$state_dir/portolan.db" "$state_dir/portolan.db-wal" "$state_dir/portolan.db-shm"
+    install -o portolan-panel -g portolan-panel -m 0600 "$backup" "$state_dir/portolan.db"
+    [ ! -f "$backup-wal" ] || install -o portolan-panel -g portolan-panel -m 0600 "$backup-wal" "$state_dir/portolan.db-wal"
+  fi
+  if systemctl restart portolan-panel.service >/dev/null 2>&1; then
+    if [ -n "$backup" ]; then
+      die "$reason; the previous version and database were restored. Check: journalctl -u portolan-panel"
+    fi
+    die "$reason; the previous version was restored. Check: journalctl -u portolan-panel"
+  fi
+  die "$reason; rollback restored files but failed to restart portolan-panel.service. Check: journalctl -u portolan-panel"
+}
+
+install_and_start() {
+  install -d -o root -g root -m 0755 "$prefix" "$prefix/downloads" || return 1
+  install -o root -g root -m 0755 "$source_dir/portolan-panel" "$prefix/portolan-panel" || return 1
+  install -o root -g root -m 0755 "$source_dir/portolan-runtime-import" "$prefix/portolan-runtime-import" || return 1
+  install -o root -g root -m 0755 "$source_dir/install-panel.sh" "$prefix/install-panel.sh" || return 1
+  for file in install-agent.sh portolan-agent-linux-amd64 portolan-agent-linux-arm64; do
+    install -o root -g root -m 0755 "$source_dir/downloads/$file" "$prefix/downloads/$file" || return 1
+  done
+  install -o root -g root -m 0644 "$source_dir/portolan-panel.service" "$unit" || return 1
+  for file in $update_units; do
+    install -o root -g root -m 0644 "$source_dir/$file" "/etc/systemd/system/$file" || return 1
+  done
+  install -d -o root -g root -m 0755 "$status_dir" || return 1
+  systemctl daemon-reload || return 1
+  systemctl enable portolan-panel.service >/dev/null || return 1
+  systemctl enable --now portolan-panel-update.path >/dev/null 2>&1 || return 1
+  systemctl restart portolan-panel.service || return 1
+}
+
+if ! install_and_start; then
+  rollback_upgrade "Portolan $new_version failed to install or start"
+fi
 
 healthy=false
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if curl --fail --silent --max-time 2 "http://$listen/healthz" >/dev/null 2>&1; then
+  if curl --noproxy '*' --fail --silent --max-time 2 "http://$health_listen/healthz" >/dev/null 2>&1; then
     healthy=true
     break
   fi
   sleep 1
 done
 if [ "$healthy" != true ]; then
-  if [ -n "$previous" ]; then
-    systemctl stop portolan-panel.service || true
-    rm -rf -- "$prefix"
-    mv "$previous" "$prefix"
-    if [ -f "$prefix/portolan-panel.service.installed" ]; then
-      mv "$prefix/portolan-panel.service.installed" "$unit"
-      systemctl daemon-reload
-    fi
-    if [ -n "$backup" ]; then
-      if [ ! -d "$state_dir" ] || [ -L "$state_dir" ]; then
-        die "refusing to restore database into invalid state directory: $state_dir"
-      fi
-      rm -f -- "$state_dir/portolan.db" "$state_dir/portolan.db-wal" "$state_dir/portolan.db-shm"
-      install -o portolan-panel -g portolan-panel -m 0600 "$backup" "$state_dir/portolan.db"
-      [ ! -f "$backup-wal" ] || install -o portolan-panel -g portolan-panel -m 0600 "$backup-wal" "$state_dir/portolan.db-wal"
-    fi
-    systemctl restart portolan-panel.service || true
-    die "Portolan $new_version did not become healthy; the previous version and database were restored. Check: journalctl -u portolan-panel"
-  fi
-  die "the panel did not become healthy. Check: journalctl -u portolan-panel"
+  rollback_upgrade "Portolan $new_version did not become healthy"
 fi
 rm -rf -- "${previous:-$prefix.previous}"
 

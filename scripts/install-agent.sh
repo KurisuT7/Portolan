@@ -167,7 +167,7 @@ UMask=0027
 ExecStart=/usr/local/lib/portolan/portolan-agent run --config /etc/portolan/agent.json
 Restart=always
 RestartSec=5s
-TimeoutStopSec=20s
+TimeoutStopSec=6min
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
@@ -187,6 +187,8 @@ cat >/etc/systemd/system/portolan-sing-box.service <<'EOF'
 Description=Portolan managed sing-box core
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
 [Service]
 Type=simple
 User=portolan
@@ -217,6 +219,8 @@ cat >/etc/systemd/system/portolan-realm@.service <<'EOF'
 Description=Portolan Realm forwarding instance %i
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
 [Service]
 Type=simple
 User=portolan

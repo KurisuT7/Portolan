@@ -31,6 +31,7 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 	hostPort := net.JoinHostPort(endpoint.Address, strconv.Itoa(int(endpoint.Port)))
 	switch node.Protocol {
 	case model.ProtocolReality:
+		transport := valueOr(node.Reality.Transport, "tcp")
 		query := url.Values{
 			"encryption": {"none"},
 			"security":   {"reality"},
@@ -38,12 +39,15 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 			"fp":         {node.Reality.Fingerprint},
 			"pbk":        {node.Reality.PublicKey},
 			"sid":        {node.Reality.ShortIDs[0]},
-			"type":       {valueOr(node.Reality.Transport, "tcp")},
+			"type":       {transport},
 		}
 		if node.Reality.Flow != "" {
 			query.Set("flow", node.Reality.Flow)
 		}
 		for key, value := range node.Reality.TransportSettings {
+			if !model.AllowedRealityTransportSetting(transport, key) {
+				continue
+			}
 			// Share links use camelCase where sing-box configuration uses snake_case.
 			if key == "service_name" {
 				key = "serviceName"

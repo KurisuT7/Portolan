@@ -84,7 +84,7 @@ func Apply(ctx context.Context, payload agentproto.SyncPayload, options Options)
 		return Result{}, err
 	}
 	previousTarget, _ := filepath.EvalSymlinks(filepath.Join(options.RuntimeRoot, "current"))
-	plan, err := planServices(options, previousTarget, release)
+	plan, err := planServices(ctx, options, previousTarget, release)
 	if err != nil {
 		return Result{}, err
 	}

@@ -139,3 +139,42 @@ func TestStatusReportCarriesRuntimeObservation(t *testing.T) {
 		t.Fatalf("status body = %#v", received)
 	}
 }
+
+func TestCompleteJobReportsWhenContextCanceled(t *testing.T) {
+	t.Parallel()
+	var received struct {
+		Success bool   `json:"success"`
+		Result  string `json:"result"`
+	}
+	var called atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/agent/jobs/job_shutdown/complete" {
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		called.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client, err := New(Config{
+		PanelURL: server.URL, ServerID: "srv_test", AgentToken: strings.Repeat("a", 32),
+		RuntimeRoot: t.TempDir(), AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := client.completeJob(ctx, "job_shutdown", false, "rolled back"); err != nil {
+		t.Fatalf("completeJob failed with canceled parent context: %v", err)
+	}
+	if !called.Load() || received.Success || received.Result != "rolled back" {
+		t.Fatalf("panel completion report = called:%v body:%+v", called.Load(), received)
+	}
+}

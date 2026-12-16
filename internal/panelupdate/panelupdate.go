@@ -173,10 +173,21 @@ func (s State) Busy() bool {
 // reported as Unanswered, and a run that never finished is reported as failed,
 // so a stopped updater cannot block later attempts.
 func (u Updater) Read(now time.Time) (state State, unanswered bool, err error) {
-	if data, readErr := os.ReadFile(u.Request); readErr == nil {
-		if info, statErr := os.Stat(u.Request); statErr == nil {
-			state.RequestedAt = info.ModTime()
+	if file, openErr := os.Open(u.Request); openErr == nil {
+		info, statErr := file.Stat()
+		var data []byte
+		var readErr error
+		if statErr == nil {
+			data, readErr = io.ReadAll(io.LimitReader(file, 4096))
 		}
+		_ = file.Close()
+		if statErr != nil {
+			return state, false, statErr
+		}
+		if readErr != nil {
+			return state, false, readErr
+		}
+		state.RequestedAt = info.ModTime()
 		if version := string(trimLine(data)); releasePattern.MatchString(version) {
 			if now.Sub(state.RequestedAt) < pendingDeadline {
 				state.Pending = version
@@ -184,8 +195,8 @@ func (u Updater) Read(now time.Time) (state State, unanswered bool, err error) {
 				unanswered = true
 			}
 		}
-	} else if !errors.Is(readErr, fs.ErrNotExist) {
-		return state, false, readErr
+	} else if !errors.Is(openErr, fs.ErrNotExist) {
+		return state, false, openErr
 	}
 	data, err := os.ReadFile(u.Status)
 	if errors.Is(err, fs.ErrNotExist) {

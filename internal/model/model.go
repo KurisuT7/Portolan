@@ -481,10 +481,29 @@ func (r RealitySpec) Validate() error {
 	if r.Fingerprint == "" {
 		return errors.New("reality client fingerprint is required")
 	}
-	if !slices.Contains([]string{"tcp", "http", "ws", "grpc", "httpupgrade"}, valueOr(r.Transport, "tcp")) {
+	transport := valueOr(r.Transport, "tcp")
+	if !slices.Contains([]string{"tcp", "http", "ws", "grpc", "httpupgrade"}, transport) {
 		return fmt.Errorf("unsupported reality transport %q", r.Transport)
 	}
+	for key := range r.TransportSettings {
+		if !AllowedRealityTransportSetting(transport, key) {
+			return fmt.Errorf("unsupported reality transport setting %q for transport %q", key, transport)
+		}
+	}
 	return nil
+}
+
+// AllowedRealityTransportSetting reports whether key is a permitted
+// TransportSettings entry for the given Reality transport.
+func AllowedRealityTransportSetting(transport, key string) bool {
+	switch valueOr(transport, "tcp") {
+	case "http", "ws", "httpupgrade":
+		return key == "path" || key == "host"
+	case "grpc":
+		return key == "service_name"
+	default:
+		return false
+	}
 }
 
 func (s SSSpec) Validate() error {

@@ -26,6 +26,67 @@ func TestRealityTargetSafetyRules(t *testing.T) {
 	}
 }
 
+func TestRealityTransportSettingsAllowlist(t *testing.T) {
+	t.Parallel()
+	base := RealitySpec{
+		UUID: "uuid", PrivateKey: "private", PublicKey: "public",
+		HandshakeServer: "aws.amazon.com", HandshakePort: 443,
+		ServerName: "aws.amazon.com", Fingerprint: "chrome", ShortIDs: []string{"aabbccdd"},
+	}
+
+	allowedCases := []struct {
+		transport string
+		settings  map[string]string
+	}{
+		{transport: "", settings: nil},
+		{transport: "tcp", settings: map[string]string{}},
+		{transport: "http", settings: map[string]string{"path": "/edge", "host": "front.example.com"}},
+		{transport: "ws", settings: map[string]string{"path": "/ws", "host": "ws.example.com"}},
+		{transport: "httpupgrade", settings: map[string]string{"path": "/up", "host": "up.example.com"}},
+		{transport: "grpc", settings: map[string]string{"service_name": "edge"}},
+	}
+	for _, tc := range allowedCases {
+		spec := base
+		spec.Transport = tc.transport
+		spec.TransportSettings = tc.settings
+		if err := spec.Validate(); err != nil {
+			t.Errorf("transport %q with %v rejected: %v", tc.transport, tc.settings, err)
+		}
+	}
+
+	rejectedCases := []struct {
+		transport string
+		key       string
+	}{
+		{"tcp", "path"},
+		{"tcp", "host"},
+		{"tcp", "service_name"},
+		{"grpc", "path"},
+		{"grpc", "host"},
+		{"http", "service_name"},
+		{"ws", "service_name"},
+		{"httpupgrade", "service_name"},
+		{"tcp", "security"},
+		{"grpc", "security"},
+		{"grpc", "encryption"},
+		{"grpc", "sni"},
+		{"grpc", "fp"},
+		{"grpc", "pbk"},
+		{"grpc", "sid"},
+		{"grpc", "type"},
+		{"grpc", "flow"},
+		{"ws", "alpn"},
+	}
+	for _, tc := range rejectedCases {
+		spec := base
+		spec.Transport = tc.transport
+		spec.TransportSettings = map[string]string{tc.key: "injected"}
+		if err := spec.Validate(); err == nil {
+			t.Errorf("transport %q accepted disallowed setting %q", tc.transport, tc.key)
+		}
+	}
+}
+
 func TestForwardNormalizesIPv4AndIPv6Targets(t *testing.T) {
 	t.Parallel()
 	for _, target := range []struct {

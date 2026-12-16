@@ -32,6 +32,27 @@ func TestRealityExportUsesShareLinkParameterNames(t *testing.T) {
 	}
 }
 
+func TestRealityExportRejectsCoreParameterOverride(t *testing.T) {
+	privateKey, publicKey, err := RealityKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := PublishedEndpoint{Address: "203.0.113.9", Port: 443, Name: "Tokyo"}
+	for _, key := range []string{"security", "encryption", "sni", "fp", "pbk", "sid", "type", "flow", "custom"} {
+		t.Run(key, func(t *testing.T) {
+			node := model.Node{ID: "reality", Name: "Reality", Protocol: model.ProtocolReality, ListenPort: 443, Reality: &model.RealitySpec{
+				UUID: "6d1f0d6e-2f1c-4c55-9b5f-6a0c1e7b8f10", HandshakeServer: "aws.amazon.com", HandshakePort: 443,
+				ServerName: "aws.amazon.com", PrivateKey: privateKey, PublicKey: publicKey, ShortIDs: []string{"0123456789abcdef"},
+				Fingerprint: "chrome", Transport: "grpc",
+				TransportSettings: map[string]string{"service_name": "edge", key: "tampered"},
+			}}
+			if _, err := ExportClient(node, endpoint); err == nil {
+				t.Fatalf("ExportClient accepted disallowed transport setting %q", key)
+			}
+		})
+	}
+}
+
 func TestShadowsocksExportEncodingFollowsSIP002(t *testing.T) {
 	endpoint := PublishedEndpoint{Address: "203.0.113.9", Port: 8388, Name: "edge"}
 	modern := model.Node{ID: "ss2022", Name: "ss2022", Protocol: model.ProtocolShadowsocks, ListenPort: 8388,

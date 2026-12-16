@@ -97,30 +97,155 @@ func TestPlanOnlyChangesAffectedServices(t *testing.T) {
 	before := releaseFixture(t, o, "before", a, b, sing)
 	a.TargetPort = 8443
 	after := releaseFixture(t, o, "after", a, b, sing)
-	plan, err := planServices(o, before, after)
+	plan, err := planServices(context.Background(), o, before, after)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []serviceChange{{"portolan-realm@a.service", true, true}}; !reflect.DeepEqual(plan, want) {
+	if want := []serviceChange{{unit: "portolan-realm@a.service", before: true, after: true}}; !reflect.DeepEqual(plan, want) {
 		t.Fatalf("plan = %#v, want %#v", plan, want)
 	}
 	if err := activateServices(context.Background(), o, plan, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range *calls {
+		if strings.HasPrefix(call, "show ") {
+			continue
+		}
 		if strings.Contains(call, "@b.") || strings.Contains(call, "sing-box") {
 			t.Fatalf("unrelated service touched: %s", call)
 		}
 	}
-	plan, err = planServices(o, after, after)
+	plan, err = planServices(context.Background(), o, after, after)
 	if err != nil || len(plan) != 0 {
 		t.Fatalf("identical snapshot: %#v, %v", plan, err)
 	}
 }
 
+func TestPlanRecoversStoppedAndFailedUnchangedUnits(t *testing.T) {
+	o, _ := recordedOptions(t)
+	healthy, stopped, failed := realmForward("healthy", 20001), realmForward("stopped", 20002), realmForward("failed", 20003)
+	release := releaseFixture(t, o, "release", healthy, stopped, failed)
+
+	var calls []string
+	states := map[string]string{
+		"portolan-realm@healthy.service": runningUnit,
+		"portolan-realm@stopped.service": "ActiveState=inactive\nSubState=dead\nMainPID=0",
+		"portolan-realm@failed.service":  "ActiveState=failed\nSubState=failed\nMainPID=0",
+	}
+	o.RunCommand = func(_ context.Context, _ string, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		unit := args[len(args)-1]
+		switch args[0] {
+		case "show":
+			return states[unit], nil
+		case "reset-failed":
+			// Non-failed units may fail reset-failed; recovery must ignore it.
+			if unit == "portolan-realm@stopped.service" {
+				return "Unit not failed", errors.New("exit status 1")
+			}
+			return "", nil
+		case "enable":
+			states[unit] = runningUnit
+			return "", nil
+		default:
+			return "", nil
+		}
+	}
+
+	plan, err := planServices(context.Background(), o, release, release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []serviceChange{
+		{unit: "portolan-realm@failed.service", before: true, after: true, recover: true},
+		{unit: "portolan-realm@stopped.service", before: true, after: true, recover: true},
+	}
+	if !reflect.DeepEqual(plan, want) {
+		t.Fatalf("plan = %#v, want %#v", plan, want)
+	}
+	if err := activateServices(context.Background(), o, plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(calls, "\n")
+	for _, expected := range []string{
+		"reset-failed portolan-realm@failed.service",
+		"enable --now portolan-realm@failed.service",
+		"reset-failed portolan-realm@stopped.service",
+		"enable --now portolan-realm@stopped.service",
+	} {
+		if !strings.Contains(joined, expected) {
+			t.Errorf("missing %q in calls:\n%s", expected, joined)
+		}
+	}
+	for _, call := range calls {
+		if strings.HasPrefix(call, "stop ") {
+			t.Errorf("recovery should not stop unchanged downed unit: %s", call)
+		}
+		if !strings.HasPrefix(call, "show ") && strings.Contains(call, "@healthy.") {
+			t.Errorf("healthy unchanged unit was touched: %s", call)
+		}
+	}
+
+	// SkipServiceActions must not query systemd or schedule recovery.
+	calls = nil
+	o.SkipServiceActions = true
+	plan, err = planServices(context.Background(), o, release, release)
+	if err != nil || len(plan) != 0 || len(calls) != 0 {
+		t.Fatalf("SkipServiceActions plan=%#v calls=%v err=%v", plan, calls, err)
+	}
+}
+
+func TestRollbackLeavesRecoveredUnchangedUnitUntouched(t *testing.T) {
+	o, calls := recordedOptions(t)
+	previous := releaseFixture(t, o, "previous")
+	current := releaseFixture(t, o, "candidate")
+	if err := switchCurrent(o.RuntimeRoot, current); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	plan := []serviceChange{
+		{unit: "changed", before: true, after: true},
+		{unit: "recovered", before: true, after: true, recover: true},
+	}
+	if err := rollback(context.Background(), o, previous, plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range *calls {
+		if strings.Contains(call, "recovered") {
+			t.Fatalf("rollback touched recovered unchanged unit: %s", call)
+		}
+	}
+}
+
+func TestRestartUnitsResetsFailedStateBeforeRestarting(t *testing.T) {
+	o, _ := recordedOptions(t)
+	var calls []string
+	o.RunCommand = func(_ context.Context, _ string, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch args[0] {
+		case "reset-failed":
+			return "not failed", errors.New("exit status 1")
+		case "show":
+			return runningUnit, nil
+		default:
+			return "", nil
+		}
+	}
+	if err := restartUnits(context.Background(), o, []string{"portolan-sing-box.service"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) < 2 || calls[0] != "reset-failed portolan-sing-box.service" || calls[1] != "restart portolan-sing-box.service" {
+		t.Fatalf("unexpected restart sequence: %v", calls)
+	}
+}
+
 func TestPortSwapStopsAllChangedListenersBeforeStarting(t *testing.T) {
 	o, calls := recordedOptions(t)
-	plan := []serviceChange{{"a", true, true}, {"b", true, true}, {"removed", true, false}, {"added", false, true}}
+	plan := []serviceChange{
+		{unit: "a", before: true, after: true},
+		{unit: "b", before: true, after: true},
+		{unit: "removed", before: true, after: false},
+		{unit: "added", before: false, after: true},
+	}
 	if err := activateServices(context.Background(), o, plan, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +277,7 @@ func TestActivationRejectsServiceThatDoesNotStayRunning(t *testing.T) {
 				}
 				return settled, nil
 			}
-			err := activateServices(context.Background(), o, []serviceChange{{"portolan-sing-box.service", false, true}}, nil)
+			err := activateServices(context.Background(), o, []serviceChange{{unit: "portolan-sing-box.service", before: false, after: true}}, nil)
 			if err == nil || !strings.Contains(err.Error(), "did not stay running") {
 				t.Fatalf("unstable service accepted: %v", err)
 			}
@@ -166,7 +291,7 @@ func TestActivationRequiresOwnedListeners(t *testing.T) {
 	foreign := " 1: 00000000000000000000000000000000:4E21 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 2002 2 0000000000000000 0"
 	unit := "portolan-realm@a.service"
 	listeners := map[string][]listener{unit: {{"tcp", 20001}, {"udp", 20001}}}
-	plan := []serviceChange{{unit, false, true}}
+	plan := []serviceChange{{unit: unit, before: false, after: true}}
 
 	o, _ := recordedOptions(t)
 	o.ProcRoot = procFixture(t, []string{"1001", "1002"}, map[string][]string{"tcp6": {tcp}, "udp6": {udp}})
@@ -357,7 +482,7 @@ func TestActivationWaitsForSlowListeners(t *testing.T) {
 		}
 		return runningUnit, nil
 	}
-	if err := activateServices(context.Background(), o, []serviceChange{{unit, false, true}}, listeners); err != nil {
+	if err := activateServices(context.Background(), o, []serviceChange{{unit: unit, before: false, after: true}}, listeners); err != nil {
 		t.Fatalf("slow listener rejected: %v", err)
 	}
 	if shows < 3 {
@@ -392,7 +517,11 @@ func TestRollbackRestoresBothEnginesAndDisablesNewInstances(t *testing.T) {
 	if err := switchCurrent(o.RuntimeRoot, current); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	plan := []serviceChange{{"sing-box", true, true}, {"realm-old", true, false}, {"realm-new", false, true}}
+	plan := []serviceChange{
+		{unit: "sing-box", before: true, after: true},
+		{unit: "realm-old", before: true, after: false},
+		{unit: "realm-new", before: false, after: true},
+	}
 	if err := rollback(context.Background(), o, previous, plan); err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +554,10 @@ func TestRollbackContinuesAfterIndividualFailure(t *testing.T) {
 		}
 		return "", nil
 	}
-	err := rollback(context.Background(), o, previous, []serviceChange{{"broken", true, true}, {"healthy", true, true}})
+	err := rollback(context.Background(), o, previous, []serviceChange{
+		{unit: "broken", before: true, after: true},
+		{unit: "healthy", before: true, after: true},
+	})
 	if err == nil {
 		t.Fatal("recovery failure was hidden")
 	}
@@ -440,7 +572,7 @@ func TestFirstApplyFailureLeavesNoActiveCandidate(t *testing.T) {
 	if err := switchCurrent(o.RuntimeRoot, current); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if err := rollback(context.Background(), o, "", []serviceChange{{"new", false, true}}); err != nil {
+	if err := rollback(context.Background(), o, "", []serviceChange{{unit: "new", before: false, after: true}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(o.RuntimeRoot, "current")); !errors.Is(err, os.ErrNotExist) {
@@ -464,7 +596,10 @@ func TestStopAndStartFailuresAreNotIgnored(t *testing.T) {
 				}
 				return "", nil
 			}
-			if err := activateServices(context.Background(), o, []serviceChange{{"changed", true, true}, {"removed", true, false}}, nil); err == nil {
+			if err := activateServices(context.Background(), o, []serviceChange{
+				{unit: "changed", before: true, after: true},
+				{unit: "removed", before: true, after: false},
+			}, nil); err == nil {
 				t.Fatal("failure hidden")
 			}
 		})

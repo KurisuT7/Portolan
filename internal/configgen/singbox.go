@@ -153,6 +153,9 @@ func realityTransport(spec model.RealitySpec) map[string]any {
 	}
 	transport := map[string]any{"type": transportType}
 	for key, value := range spec.TransportSettings {
+		if !model.AllowedRealityTransportSetting(transportType, key) {
+			continue
+		}
 		switch key {
 		case "path", "service_name":
 			transport[key] = value

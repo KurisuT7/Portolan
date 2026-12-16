@@ -96,6 +96,7 @@ const (
 	discoveryRetry         = time.Minute
 	statusInterval         = 30 * time.Second
 	trafficInterval        = 30 * time.Second
+	jobCompleteTimeout     = 15 * time.Second
 	coreDownloadTimeout    = 15 * time.Minute
 	downloadHeaderTimeout  = 45 * time.Second
 	downloadIdleTimeout    = 45 * time.Second
@@ -381,8 +382,16 @@ func (c *Client) runJobLoop(ctx context.Context) error {
 				slog.Warn("Agent job failed", "job", job.ID, "type", job.Type, "error", jobErr)
 			}
 			if job.Type != "probe" {
-				if err := c.reportStatus(ctx); err != nil && ctx.Err() == nil {
+				statusCtx := ctx
+				var cancel context.CancelFunc
+				if statusCtx.Err() != nil {
+					statusCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), jobCompleteTimeout)
+				}
+				if err := c.reportStatus(statusCtx); err != nil && ctx.Err() == nil {
 					slog.Warn("runtime status report failed", "error", err)
+				}
+				if cancel != nil {
+					cancel()
 				}
 			}
 		}
@@ -1075,6 +1084,11 @@ func (c *Client) applyJob(ctx context.Context, job agentproto.Job) (string, erro
 }
 
 func (c *Client) completeJob(ctx context.Context, jobID string, success bool, result string) error {
+	if ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), jobCompleteTimeout)
+		defer cancel()
+	}
 	body, _ := json.Marshal(map[string]any{"success": success, "result": result})
 	request, err := c.request(ctx, http.MethodPost, "/api/v1/agent/jobs/"+url.PathEscape(jobID)+"/complete", bytes.NewReader(body))
 	if err != nil {

@@ -35,12 +35,14 @@ var (
 // for over a minute before the core still has to bind its ports.
 const rollbackTimeout = 5 * time.Minute
 
-// serviceChange describes a configuration change, not every service in a
-// desired-state snapshot. Unchanged services keep their existing connections.
+// serviceChange describes a configuration change or a downed unchanged unit
+// that needs to be started again. Healthy unchanged services keep their
+// existing connections.
 type serviceChange struct {
-	unit   string
-	before bool
-	after  bool
+	unit    string
+	before  bool
+	after   bool
+	recover bool
 }
 
 // listener is a socket a unit must own once it is running.
@@ -60,7 +62,7 @@ type unitStatus struct {
 	pid    int
 }
 
-func planServices(options Options, before, after string) ([]serviceChange, error) {
+func planServices(ctx context.Context, options Options, before, after string) ([]serviceChange, error) {
 	old, err := serviceConfigs(options, before)
 	if err != nil {
 		return nil, err
@@ -82,6 +84,17 @@ func planServices(options Options, before, after string) ([]serviceChange, error
 		previous, existed := old[unit]
 		desired, exists := next[unit]
 		if existed == exists && bytes.Equal(previous, desired) {
+			if !exists || options.SkipServiceActions {
+				continue
+			}
+			state, err := showUnit(ctx, options, unit)
+			if err != nil {
+				return nil, err
+			}
+			if state.active == "active" && state.sub == "running" {
+				continue
+			}
+			changes = append(changes, serviceChange{unit: unit, before: true, after: true, recover: true})
 			continue
 		}
 		changes = append(changes, serviceChange{unit: unit, before: existed, after: exists})
@@ -178,11 +191,15 @@ func serviceCommand(ctx context.Context, options Options, arguments ...string) e
 	return nil
 }
 
+func resetFailedUnit(ctx context.Context, options Options, unit string) {
+	_, _ = options.RunCommand(ctx, options.SystemctlBinary, "reset-failed", unit)
+}
+
 func activateServices(ctx context.Context, options Options, changes []serviceChange, listeners map[string][]listener) error {
 	// Release all changed listeners before starting replacements, including
 	// engine changes and port swaps between two instances.
 	for _, change := range changes {
-		if change.before {
+		if change.before && !change.recover {
 			if err := serviceCommand(ctx, options, "stop", change.unit); err != nil {
 				return err
 			}
@@ -206,6 +223,7 @@ func activateServices(ctx context.Context, options Options, changes []serviceCha
 }
 
 func startUnit(ctx context.Context, options Options, unit string) (startedUnit, error) {
+	resetFailedUnit(ctx, options, unit)
 	if err := serviceCommand(ctx, options, "enable", "--now", unit); err != nil {
 		return startedUnit{}, err
 	}
@@ -378,7 +396,7 @@ func rollback(ctx context.Context, options Options, previous string, changes []s
 	// of all remaining units. Never touch an unchanged instance.
 	var failures []error
 	for _, change := range changes {
-		if change.after {
+		if change.after && !change.recover {
 			failures = append(failures, serviceCommand(ctx, options, "stop", change.unit))
 		}
 	}
@@ -391,6 +409,9 @@ func rollback(ctx context.Context, options Options, previous string, changes []s
 	}
 	var restored []startedUnit
 	for _, change := range changes {
+		if change.recover {
+			continue
+		}
 		if !change.before {
 			failures = append(failures, serviceCommand(ctx, options, "disable", change.unit))
 			continue
@@ -431,6 +452,7 @@ func restartUnits(ctx context.Context, options Options, units []string, listener
 	var failures []error
 	var started []startedUnit
 	for _, unit := range units {
+		resetFailedUnit(ctx, options, unit)
 		if err := serviceCommand(ctx, options, "restart", unit); err != nil {
 			failures = append(failures, err)
 			continue

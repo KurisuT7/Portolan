@@ -159,3 +159,33 @@ func TestAvailableNeedsTheStatusDirectory(t *testing.T) {
 		t.Fatal("updater without a status directory is available")
 	}
 }
+
+func TestReadDoesNotFlagUnansweredOnConcurrentRequestRemoval(t *testing.T) {
+	t.Parallel()
+	updater := testUpdater(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			_ = updater.Start("v0.3.0")
+			_ = os.Remove(updater.Request)
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			state, unanswered, err := updater.Read(time.Now())
+			if err != nil {
+				t.Fatalf("Read() failed during concurrent removal: %v", err)
+			}
+			if unanswered {
+				t.Fatalf("Read() falsely flagged unanswered during concurrent removal: %+v", state)
+			}
+			if state.Pending != "" && state.RequestedAt.IsZero() {
+				t.Fatalf("Read() returned pending %q with zero RequestedAt", state.Pending)
+			}
+		}
+	}
+}
