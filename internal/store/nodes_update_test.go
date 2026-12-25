@@ -129,7 +129,7 @@ func TestUpdateNodeRejectsTakenPortsAndDiscoveredNodes(t *testing.T) {
 		t.Fatalf("rejected update leaked: %#v %v", stored, err)
 	}
 
-	if _, _, err := s.UpsertDiscoveredNodes(ctx, a.ID, []model.Node{{Name: "External", ListenPort: 24210, Protocol: model.ProtocolShadowsocks,
+	if _, err := s.UpsertDiscoveredNodes(ctx, a.ID, []model.Node{{Name: "External", ListenPort: 24210, Protocol: model.ProtocolShadowsocks,
 		Source: "/etc/sing-box/config.json", SS: spec()}}); err != nil {
 		t.Fatal(err)
 	}

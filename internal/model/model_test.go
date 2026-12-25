@@ -186,3 +186,33 @@ func TestSelectServerTargetAddressSeparatesPublicIngressAndEgressFamilies(t *tes
 		t.Fatalf("explicit hostname override selected %q", got)
 	}
 }
+
+func TestShadowTLSValidationRejectsControlCharactersAndAllowsPrintablePunctuation(t *testing.T) {
+	t.Parallel()
+	valid := ShadowTLSSpec{
+		Password:        `stls;host=example.com,p="a'b"\c`,
+		HandshakeServer: "aws.amazon.com",
+		HandshakePort:   443,
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("printable punctuation in ShadowTLS password rejected: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		spec ShadowTLSSpec
+	}{
+		{"password newline", ShadowTLSSpec{Password: "abc\ndef", HandshakeServer: "aws.amazon.com", HandshakePort: 443}},
+		{"password carriage return", ShadowTLSSpec{Password: "abc\rdef", HandshakeServer: "aws.amazon.com", HandshakePort: 443}},
+		{"password tab", ShadowTLSSpec{Password: "abc\tdef", HandshakeServer: "aws.amazon.com", HandshakePort: 443}},
+		{"password nul", ShadowTLSSpec{Password: "abc\x00def", HandshakeServer: "aws.amazon.com", HandshakePort: 443}},
+		{"password del", ShadowTLSSpec{Password: "abc\x7fdef", HandshakeServer: "aws.amazon.com", HandshakePort: 443}},
+		{"handshake server newline", ShadowTLSSpec{Password: "secret", HandshakeServer: "aws.amazon.com\n", HandshakePort: 443}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.spec.Validate(); err == nil {
+				t.Fatalf("ShadowTLS spec with control character accepted: %+v", tc.spec)
+			}
+		})
+	}
+}

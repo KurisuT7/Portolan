@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -221,6 +222,100 @@ func TestAgentReportsExistingNodesAsReadOnly(t *testing.T) {
 	items, err := server.store.ListNodes(context.Background())
 	if err != nil || len(items) != 1 || items[0].Managed {
 		t.Fatalf("unexpected discovered nodes: %#v err=%v", items, err)
+	}
+}
+
+func TestAgentDiscoveryRejectsInvalidItemsIndividuallyWithoutLeakingSecrets(t *testing.T) {
+	t.Parallel()
+	server := newTestServer(t)
+	var logBuf bytes.Buffer
+	server.logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	created, enrollmentToken, err := server.store.CreateServer(context.Background(), model.Server{Name: "Mixed Discovery VPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, agentToken, err := server.store.Enroll(context.Background(), enrollmentToken, "198.51.100.92")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const secretPassword = "super-secret-should-never-appear-in-logs"
+	payload, _ := json.Marshal(map[string]any{"items": []model.Node{
+		{
+			Name: "valid ss", Protocol: model.ProtocolShadowsocks, ListenPort: 24443, Enabled: true,
+			Source: "sing-box:/etc/sing-box/conf/ss.json", SS: &model.SSSpec{Method: "aes-256-gcm", Password: "valid-secret"},
+		},
+		{
+			Name: "bad source", Protocol: model.ProtocolShadowsocks, ListenPort: 24444, Enabled: true,
+			Source: "", SS: &model.SSSpec{Method: "aes-256-gcm", Password: secretPassword},
+		},
+		{
+			Name: "bad stls", Protocol: model.ProtocolShadowsocks, ListenPort: 24445, Enabled: true,
+			Source:    "sing-box:/etc/sing-box/conf/bad.json",
+			SS:        &model.SSSpec{Method: "aes-256-gcm", Password: secretPassword},
+			ShadowTLS: &model.ShadowTLSSpec{Password: secretPassword + "\n", HandshakeServer: "aws.amazon.com", HandshakePort: 443},
+		},
+	}})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agent/discovered-nodes", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+agentToken)
+	request.Header.Set("X-Portolan-Server-ID", created.ID)
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("mixed discovery report returned %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var body struct {
+		Created  int `json:"created"`
+		Updated  int `json:"updated"`
+		Rejected int `json:"rejected"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Created != 1 || body.Updated != 0 || body.Rejected != 2 {
+		t.Fatalf("unexpected discovery summary: %+v", body)
+	}
+	items, err := server.store.ListNodes(context.Background())
+	if err != nil || len(items) != 1 || items[0].Managed || items[0].ListenPort != 24443 {
+		t.Fatalf("unexpected persisted discovered nodes: %#v err=%v", items, err)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "server_id="+created.ID) || !strings.Contains(logged, "listen_port=24445") || !strings.Contains(logged, "sing-box:/etc/sing-box/conf/bad.json") {
+		t.Fatalf("warn log missing expected metadata:\n%s", logged)
+	}
+	if strings.Contains(logged, secretPassword) {
+		t.Fatalf("warn log leaked secret password:\n%s", logged)
+	}
+
+	// Oversized payload still returns 400.
+	oversized, _ := json.Marshal(map[string]any{"items": make([]model.Node, 101)})
+	overReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/discovered-nodes", bytes.NewReader(oversized))
+	overReq.Header.Set("Content-Type", "application/json")
+	overReq.Header.Set("Authorization", "Bearer "+agentToken)
+	overReq.Header.Set("X-Portolan-Server-ID", created.ID)
+	overRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(overRec, overReq)
+	if overRec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized discovery returned %d, want 400", overRec.Code)
+	}
+
+	// Store failure returns 500 via internalError instead of 400.
+	brokenServer := newTestServer(t)
+	brokenSrv, _, err := brokenServer.store.CreateServer(context.Background(), model.Server{Name: "Closed DB VPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := brokenServer.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	errReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/discovered-nodes", bytes.NewReader([]byte(`{"items":[]}`)))
+	errReq = errReq.WithContext(context.WithValue(errReq.Context(), agentContextKey{}, brokenSrv.ID))
+	errRec := httptest.NewRecorder()
+	brokenServer.saveAgentDiscoveredNodes(errRec, errReq)
+	if errRec.Code != http.StatusInternalServerError {
+		t.Fatalf("store error on discovery returned %d, want 500", errRec.Code)
 	}
 }
 

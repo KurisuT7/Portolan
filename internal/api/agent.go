@@ -131,13 +131,24 @@ func (s *Server) saveAgentDiscoveredNodes(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "too many discovered nodes")
 		return
 	}
-	created, updated, err := s.store.UpsertDiscoveredNodes(r.Context(), serverID, request.Items)
+	result, err := s.store.UpsertDiscoveredNodes(r.Context(), serverID, request.Items)
 	if err != nil {
-		s.logger.Warn("agent discovery report rejected", "server_id", serverID, "error", err)
-		writeError(w, http.StatusBadRequest, err.Error())
+		s.internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"created": created, "updated": updated})
+	for _, rejected := range result.Rejected {
+		s.logger.Warn("agent discovery item rejected",
+			"server_id", serverID,
+			"listen_port", rejected.ListenPort,
+			"source", rejected.Source,
+			"error", rejected.Err,
+		)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"created":  result.Created,
+		"updated":  result.Updated,
+		"rejected": len(result.Rejected),
+	})
 }
 
 func (s *Server) saveAgentForwardProbes(w http.ResponseWriter, r *http.Request) {

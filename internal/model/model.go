@@ -544,13 +544,25 @@ func (s ShadowTLSSpec) Validate() error {
 	if strings.TrimSpace(s.Password) == "" {
 		return errors.New("ShadowTLS password is required")
 	}
-	if !validDomain(s.HandshakeServer) {
+	if containsASCIIControl(s.Password) {
+		return errors.New("ShadowTLS password must not contain control characters")
+	}
+	if containsASCIIControl(s.HandshakeServer) || !validDomain(s.HandshakeServer) {
 		return errors.New("ShadowTLS handshake server must be a valid domain name, not an IP address")
 	}
 	if s.HandshakePort == 0 {
 		return errors.New("ShadowTLS handshake port is required")
 	}
 	return nil
+}
+
+func containsASCIIControl(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func (f Forward) Validate() error {

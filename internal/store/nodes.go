@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KurisuT7/Portolan/internal/model"
 )
@@ -310,16 +311,29 @@ func (s *Store) DeleteNode(ctx context.Context, nodeID string) error {
 	return s.commitSync(ctx, tx, serverID)
 }
 
-func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, items []model.Node) (created, updated int, err error) {
+type DiscoveredNodeRejection struct {
+	ListenPort uint16
+	Source     string
+	Err        error
+}
+
+type DiscoveredUpsertResult struct {
+	Created  int
+	Updated  int
+	Rejected []DiscoveredNodeRejection
+}
+
+func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, items []model.Node) (DiscoveredUpsertResult, error) {
 	if len(items) > 100 {
-		return 0, 0, errors.New("too many discovered nodes")
+		return DiscoveredUpsertResult{}, fmt.Errorf("%w: too many discovered nodes", ErrInvalidInput)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, err
+		return DiscoveredUpsertResult{}, err
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC()
+	var result DiscoveredUpsertResult
 	for _, item := range items {
 		item.ID = ""
 		item.ServerID = serverID
@@ -329,14 +343,25 @@ func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, item
 		item.LastSeenAt = now
 		item.Source = strings.TrimSpace(item.Source)
 		if item.Source == "" || len(item.Source) > 512 {
-			return 0, 0, errors.New("discovered node source is invalid")
+			source := truncateUTF8(item.Source, 512)
+			result.Rejected = append(result.Rejected, DiscoveredNodeRejection{
+				ListenPort: item.ListenPort,
+				Source:     source,
+				Err:        errors.New("discovered node source is invalid"),
+			})
+			continue
 		}
 		if err := item.Validate(); err != nil {
-			return 0, 0, fmt.Errorf("invalid discovered node on port %d: %w", item.ListenPort, err)
+			result.Rejected = append(result.Rejected, DiscoveredNodeRejection{
+				ListenPort: item.ListenPort,
+				Source:     item.Source,
+				Err:        err,
+			})
+			continue
 		}
 		var forwardConflict int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM forwards WHERE ingress_server_id=? AND listen_port=?`, serverID, item.ListenPort).Scan(&forwardConflict); err != nil {
-			return 0, 0, err
+			return DiscoveredUpsertResult{}, err
 		}
 		if forwardConflict > 0 {
 			continue
@@ -346,7 +371,7 @@ func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, item
 		err := tx.QueryRowContext(ctx, `SELECT id,managed,created_at FROM nodes WHERE server_id=? AND listen_port=?`, serverID, item.ListenPort).
 			Scan(&existingID, &existingManaged, &createdAt)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return 0, 0, err
+			return DiscoveredUpsertResult{}, err
 		}
 		if existingManaged {
 			continue
@@ -354,7 +379,7 @@ func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, item
 		if errors.Is(err, sql.ErrNoRows) {
 			item.ID, err = randomID("node")
 			if err != nil {
-				return 0, 0, err
+				return DiscoveredUpsertResult{}, err
 			}
 			createdAt = now.Format(time.RFC3339Nano)
 		} else {
@@ -363,11 +388,11 @@ func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, item
 		}
 		data, err := json.Marshal(item)
 		if err != nil {
-			return 0, 0, err
+			return DiscoveredUpsertResult{}, err
 		}
 		sealed, err := s.vault.Seal(data, "node:"+item.ID)
 		if err != nil {
-			return 0, 0, err
+			return DiscoveredUpsertResult{}, err
 		}
 		profile := discoveredProfile(item)
 		if existingID == "" {
@@ -375,22 +400,33 @@ func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, item
 				VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, item.ID, serverID, item.Name, string(item.Protocol), item.ListenPort, true, false,
 				item.Source, now.Format(time.RFC3339Nano), profile, sealed, createdAt)
 			if err != nil {
-				return 0, 0, err
+				return DiscoveredUpsertResult{}, err
 			}
-			created++
+			result.Created++
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE nodes SET name=?,protocol=?,enabled=1,source=?,last_seen_at=?,profile=?,sealed_spec=?
 				WHERE id=? AND managed=0`, item.Name, string(item.Protocol), item.Source, now.Format(time.RFC3339Nano), profile, sealed, item.ID)
 			if err != nil {
-				return 0, 0, err
+				return DiscoveredUpsertResult{}, err
 			}
-			updated++
+			result.Updated++
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, err
+		return DiscoveredUpsertResult{}, err
 	}
-	return created, updated, nil
+	return result, nil
+}
+
+func truncateUTF8(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
 }
 
 func discoveredProfile(node model.Node) string {

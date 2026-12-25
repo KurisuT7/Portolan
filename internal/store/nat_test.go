@@ -76,7 +76,7 @@ func TestNATServerAllocatesAndChecksMappedPorts(t *testing.T) {
 
 	// Mappings that would strand a managed listener are refused; discovered
 	// services do not block them.
-	if _, _, err := s.UpsertDiscoveredNodes(ctx, server.ID, []model.Node{{Name: "existing", Protocol: model.ProtocolShadowsocks,
+	if _, err := s.UpsertDiscoveredNodes(ctx, server.ID, []model.Node{{Name: "existing", Protocol: model.ProtocolShadowsocks,
 		ListenPort: 8388, Source: "/etc/sing-box/config.json",
 		SS: &model.SSSpec{Method: "2022-blake3-aes-128-gcm", Password: "MDEyMzQ1Njc4OWFiY2RlZg=="}}}); err != nil {
 		t.Fatal(err)

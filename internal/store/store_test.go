@@ -345,9 +345,9 @@ func TestDiscoveredNodesStayReadOnlyAndOutOfDesiredState(t *testing.T) {
 		Name: "existing ss", Protocol: model.ProtocolShadowsocks, ListenPort: 24443, Enabled: true,
 		Source: "sing-box:/etc/sing-box/conf/ss.json", SS: &model.SSSpec{Method: "aes-256-gcm", Password: "existing-secret"},
 	}
-	created, updated, err := database.UpsertDiscoveredNodes(ctx, server.ID, []model.Node{discovered})
-	if err != nil || created != 1 || updated != 0 {
-		t.Fatalf("first discovery = created %d updated %d err %v", created, updated, err)
+	res, err := database.UpsertDiscoveredNodes(ctx, server.ID, []model.Node{discovered})
+	if err != nil || res.Created != 1 || res.Updated != 0 || len(res.Rejected) != 0 {
+		t.Fatalf("first discovery = %+v err %v", res, err)
 	}
 	items, err := database.ListNodes(ctx)
 	if err != nil || len(items) != 1 || items[0].Managed || items[0].Source == "" {
@@ -361,9 +361,38 @@ func TestDiscoveredNodesStayReadOnlyAndOutOfDesiredState(t *testing.T) {
 		t.Fatalf("discovered node deletion returned %v", err)
 	}
 	discovered.Name = "existing ss renamed"
-	created, updated, err = database.UpsertDiscoveredNodes(ctx, server.ID, []model.Node{discovered})
-	if err != nil || created != 0 || updated != 1 {
-		t.Fatalf("refresh discovery = created %d updated %d err %v", created, updated, err)
+	res, err = database.UpsertDiscoveredNodes(ctx, server.ID, []model.Node{discovered})
+	if err != nil || res.Created != 0 || res.Updated != 1 || len(res.Rejected) != 0 {
+		t.Fatalf("refresh discovery = %+v err %v", res, err)
+	}
+
+	// Mixed batch: invalid items are rejected individually without aborting valid entries.
+	validNew := model.Node{
+		Name: "second ss", Protocol: model.ProtocolShadowsocks, ListenPort: 24444, Enabled: true,
+		Source: "sing-box:/etc/sing-box/conf/ss2.json", SS: &model.SSSpec{Method: "aes-256-gcm", Password: "second-secret"},
+	}
+	badSource := model.Node{
+		Name: "missing source", Protocol: model.ProtocolShadowsocks, ListenPort: 24445, Enabled: true,
+		Source: "   ", SS: &model.SSSpec{Method: "aes-256-gcm", Password: "secret"},
+	}
+	badSpec := model.Node{
+		Name: "bad snell", Protocol: model.ProtocolSnell, ListenPort: 24446, Enabled: true,
+		Source: "snell:/etc/snell/snell.conf", Snell: &model.SnellSpec{Version: 5, PSK: "short"},
+	}
+	res, err = database.UpsertDiscoveredNodes(ctx, server.ID, []model.Node{badSource, validNew, badSpec})
+	if err != nil || res.Created != 1 || res.Updated != 0 || len(res.Rejected) != 2 {
+		t.Fatalf("mixed discovery = %+v err %v", res, err)
+	}
+	if res.Rejected[0].ListenPort != 24445 || res.Rejected[1].ListenPort != 24446 || res.Rejected[1].Source != "snell:/etc/snell/snell.conf" {
+		t.Fatalf("unexpected rejections: %+v", res.Rejected)
+	}
+	items, err = database.ListNodes(ctx)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("valid node from mixed batch not persisted: %#v err=%v", items, err)
+	}
+	tooMany := make([]model.Node, 101)
+	if _, err := database.UpsertDiscoveredNodes(ctx, server.ID, tooMany); err == nil {
+		t.Fatal("expected error for >100 discovered nodes")
 	}
 }
 

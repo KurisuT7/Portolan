@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/KurisuT7/Portolan/internal/model"
 )
@@ -66,7 +67,7 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 		query := ""
 		if stls := node.ShadowTLS; stls != nil {
 			// SIP002 carries the plugin and its SIP003 options in one parameter.
-			query = "/?plugin=" + percentEncode("shadow-tls;host="+stls.HandshakeServer+";password="+stls.Password+";version=3")
+			query = "/?plugin=" + percentEncode("shadow-tls;host="+escapeSIP003Option(stls.HandshakeServer)+";password="+escapeSIP003Option(stls.Password)+";version=3")
 			details["shadow_tls"] = true
 		}
 		return ClientExport{
@@ -106,6 +107,9 @@ func surgeShadowsocksLine(node model.Node, endpoint PublishedEndpoint) string {
 	if !slices.Contains(surgeShadowsocksMethods, node.SS.Method) || strings.Contains(node.SS.Password, `"`) {
 		return ""
 	}
+	if node.ShadowTLS != nil && unsafeSurgeUnquotedValue(node.ShadowTLS.Password) {
+		return ""
+	}
 	// The protocol inbound serves UDP on the node port, also behind ShadowTLS.
 	line := fmt.Sprintf(`%s = ss, %s, %d, encrypt-method=%s, password="%s", udp-relay=true`,
 		endpoint.Name, endpoint.Address, endpoint.Port, node.SS.Method, node.SS.Password)
@@ -117,6 +121,23 @@ func surgeShadowsocksLine(node model.Node, endpoint PublishedEndpoint) string {
 
 func surgeShadowTLS(stls model.ShadowTLSSpec) string {
 	return fmt.Sprintf(", shadow-tls-password=%s, shadow-tls-sni=%s, shadow-tls-version=3", stls.Password, stls.HandshakeServer)
+}
+
+// escapeSIP003Option escapes characters that delimit SIP003 plugin options.
+func escapeSIP003Option(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, ";", `\;`)
+	s = strings.ReplaceAll(s, "=", `\=`)
+	return s
+}
+
+func unsafeSurgeUnquotedValue(value string) bool {
+	for _, r := range value {
+		if r == ',' || r == '"' || r == '\'' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // percentEncode escapes every byte outside the RFC 3986 unreserved set.

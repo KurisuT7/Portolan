@@ -130,7 +130,7 @@ func TestNodeUpdateKeepsCredentialsUnlessRotated(t *testing.T) {
 		}
 	}
 
-	if _, _, err := server.store.UpsertDiscoveredNodes(ctx, entry.ID, []model.Node{{Name: "External", ListenPort: 24320,
+	if _, err := server.store.UpsertDiscoveredNodes(ctx, entry.ID, []model.Node{{Name: "External", ListenPort: 24320,
 		Protocol: model.ProtocolShadowsocks, Source: "/etc/sing-box/config.json", SS: &model.SSSpec{Method: "aes-256-gcm", Password: "external-password"}}}); err != nil {
 		t.Fatal(err)
 	}

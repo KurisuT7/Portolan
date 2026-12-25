@@ -161,3 +161,78 @@ func TestShadowTLSExports(t *testing.T) {
 		t.Fatalf("Surge line = %q", export.SurgeLine)
 	}
 }
+
+func TestShadowTLSEscapesSIP003OptionsAndDropsUnsafeSurgeLine(t *testing.T) {
+	endpoint := PublishedEndpoint{Address: "203.0.113.9", Port: 443, Name: "edge"}
+
+	t.Run("SIP003 delimiters escaped in order", func(t *testing.T) {
+		stls := &model.ShadowTLSSpec{
+			Password:        `pw\;host=evil.example.com\end`,
+			HandshakeServer: "aws.amazon.com",
+			HandshakePort:   443,
+		}
+		node := model.Node{
+			ID: "ss", Name: "ss", Protocol: model.ProtocolShadowsocks, ListenPort: 443,
+			ShadowTLS: stls, SS: &model.SSSpec{Method: "aes-256-gcm", Password: "secret"},
+		}
+		export, err := ExportClient(node, endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := url.Parse(export.URI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotPlugin := parsed.Query().Get("plugin")
+		wantPlugin := `shadow-tls;host=aws.amazon.com;password=pw\\\;host\=evil.example.com\\end;version=3`
+		if gotPlugin != wantPlugin {
+			t.Fatalf("plugin = %q, want %q", gotPlugin, wantPlugin)
+		}
+		if export.SurgeLine == "" {
+			t.Fatal("printable punctuation without Surge delimiters should keep Surge line")
+		}
+	})
+
+	t.Run("unsafe ShadowTLS password omits Surge line while keeping ss URI", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			password string
+		}{
+			{"comma", "pass,tfo=true"},
+			{"space", "pass word"},
+			{"double quote", `pass"word`},
+			{"single quote", "pass'word"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				node := model.Node{
+					ID: "ss", Name: "ss", Protocol: model.ProtocolShadowsocks, ListenPort: 443,
+					ShadowTLS: &model.ShadowTLSSpec{Password: tc.password, HandshakeServer: "aws.amazon.com", HandshakePort: 443},
+					SS:        &model.SSSpec{Method: "aes-256-gcm", Password: "secret"},
+				}
+				export, err := ExportClient(node, endpoint)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if export.SurgeLine != "" {
+					t.Fatalf("Surge line = %q, want empty", export.SurgeLine)
+				}
+				if !strings.HasPrefix(export.URI, "ss://") {
+					t.Fatalf("expected ss URI to remain available, got %q", export.URI)
+				}
+			})
+		}
+	})
+
+	t.Run("direct surgeShadowsocksLine rejects control characters", func(t *testing.T) {
+		for _, password := range []string{"pass\nline", "pass\tword", "pass\x00word", "pass\x7fword"} {
+			node := model.Node{
+				ID: "ss", Name: "ss", Protocol: model.ProtocolShadowsocks, ListenPort: 443,
+				ShadowTLS: &model.ShadowTLSSpec{Password: password, HandshakeServer: "aws.amazon.com", HandshakePort: 443},
+				SS:        &model.SSSpec{Method: "aes-256-gcm", Password: "secret"},
+			}
+			if got := surgeShadowsocksLine(node, endpoint); got != "" {
+				t.Fatalf("surgeShadowsocksLine(%q) = %q, want empty", password, got)
+			}
+		}
+	})
+}
