@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+function extractEmbeddedUnit(installer, unitName) {
+  const escaped = unitName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = installer.match(
+    new RegExp(`cat >"\\$tmp_dir/units/${escaped}" <<'EOF'\\n([\\s\\S]*?)\\nEOF`),
+  );
+  assert.ok(match, `installer must embed ${unitName} into $tmp_dir/units/`);
+  return match[1];
+}
+
+function normalizeUnit(content) {
+  return content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("Documentation="))
+    .join("\n");
+}
 
 test("reinstall restarts an already running Agent", async () => {
   const installer = await readFile(new URL("../scripts/install-agent.sh", import.meta.url), "utf8");
@@ -10,7 +32,7 @@ test("reinstall restarts an already running Agent", async () => {
   assert.doesNotMatch(installer, /systemctl enable --now portolan-agent\.service/);
 });
 
-test("installer takes panel-selected cores and upgrades running cores safely", async () => {
+test("installer takes panel-selected cores and upgrades running cores safely with rollback", async () => {
   const [installer, bootstrap, unit] = await Promise.all([
     readFile(new URL("../scripts/install-agent.sh", import.meta.url), "utf8"),
     readFile(new URL("../internal/api/downloads.go", import.meta.url), "utf8"),
@@ -18,6 +40,7 @@ test("installer takes panel-selected cores and upgrades running cores safely", a
   ]);
 
   assert.doesNotMatch(installer, /VERSION=|channel|mirror|github\.com/);
+  assert.doesNotMatch(installer, /portolan-agent["']?\s+check\b/);
   for (const flag of ["--sing-box-url", "--sing-box-sha256", "--realm-url", "--realm-sha256"]) {
     assert.ok(installer.includes(`${flag})`), `installer must accept ${flag}`);
     assert.ok(bootstrap.includes(flag), `bootstrap must pass ${flag}`);
@@ -27,19 +50,35 @@ test("installer takes panel-selected cores and upgrades running cores safely", a
   // The Agent replaces core binaries in place when the panel requests an update.
   assert.match(installer, /^ReadWritePaths=\/etc\/portolan \/usr\/local\/lib\/portolan$/m);
   assert.match(unit, /^ReadWritePaths=\/etc\/portolan \/usr\/local\/lib\/portolan$/m);
-  const firstInstall = installer.indexOf("install -o root -g root -m 0755 \"$agent_binary\"");
+
+  const firstInstall = installer.indexOf('install -o root -g root -m 0755 "$agent_binary"');
   const check = installer.indexOf('"$sing_binary" check -c "$active/00-base.json"');
   assert.ok(check > 0, "the new core must check the active release");
   assert.ok(check < firstInstall, "the check must precede binary replacement");
-  for (const run of ['"$sing_binary" version >/dev/null', '"$realm_binary" -v >/dev/null']) {
+  for (const run of ['"$agent_binary" version >/dev/null', '"$sing_binary" version >/dev/null', '"$realm_binary" -v >/dev/null']) {
     const index = installer.indexOf(run);
     assert.ok(index > 0 && index < firstInstall, `${run} must run before anything is replaced`);
   }
-  const coreRestart = installer.indexOf("systemctl restart portolan-sing-box.service");
-  assert.ok(coreRestart > installer.indexOf("portolan-agent enroll"), "running cores restart only after enrollment revoked the previous Agent");
-  assert.ok(coreRestart < installer.indexOf("systemctl restart portolan-agent.service"), "cores restart before the new Agent starts");
-  assert.match(installer, /if \[ "\$sing_changed" = true \] && systemctl is-active --quiet portolan-sing-box\.service; then/);
-  assert.match(installer, /'portolan-realm@\*' \|\n\s+while read -r unit _; do systemctl restart "\$unit"; done/);
+
+  // Main upgrade flow: daemon-reload -> restart/verify changed active cores -> enroll -> restart agent.
+  const mainBody = installer.slice(installer.indexOf("rollback_armed=true"));
+  const daemonReload = mainBody.indexOf("systemctl daemon-reload");
+  const coreRestart = mainBody.indexOf("systemctl restart portolan-sing-box.service");
+  const coreVerify = mainBody.indexOf('systemctl is-active --quiet "$unit"');
+  const enroll = mainBody.indexOf("/usr/local/lib/portolan/portolan-agent enroll");
+  const agentRestart = mainBody.indexOf("systemctl restart portolan-agent.service");
+
+  assert.ok(daemonReload > 0, "daemon-reload must run after installing units");
+  assert.ok(coreRestart > daemonReload, "core restart must follow daemon-reload");
+  assert.ok(coreVerify > coreRestart, "restarted cores must be verified active");
+  assert.ok(enroll > coreVerify, "enrollment must run only after upgraded cores stay active");
+  assert.ok(agentRestart > enroll, "Agent service restarts after enrollment");
+
+  assert.match(installer, /install -o root -g root -m 0644 "\$tmp_dir\/units\/\$unit_name" "\/etc\/systemd\/system\/\$unit_name"/);
+  assert.match(installer, /if \[ "\$sing_changed" = true \] && \[ "\$sing_was_active" = true \]; then/);
+  assert.match(installer, /while IFS= read -r unit; do[\s\S]*?done <"\$active_realm_units"/);
+  assert.match(installer, /if \[ "\$rollback_armed" = true \]; then\n\s+rollback_armed=false\n\s+rollback_install \|\| true/);
+  assert.match(installer, /if \[ "\$enrolled" = true \]; then/);
 });
 
 test("Agent service permits public interface address discovery", async () => {
@@ -47,12 +86,9 @@ test("Agent service permits public interface address discovery", async () => {
     readFile(new URL("../scripts/install-agent.sh", import.meta.url), "utf8"),
     readFile(new URL("../ops/systemd/portolan-agent.service", import.meta.url), "utf8"),
   ]);
-  const generatedUnit = installer.match(
-    /cat >\/etc\/systemd\/system\/portolan-agent\.service <<'EOF'\n([\s\S]*?)\nEOF/,
-  );
+  const generatedUnit = extractEmbeddedUnit(installer, "portolan-agent.service");
 
-  assert.ok(generatedUnit, "installer should contain the Agent systemd unit");
-  assert.match(generatedUnit[1], /^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK$/m);
+  assert.match(generatedUnit, /^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK$/m);
   assert.match(unit, /^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK$/m);
 });
 
@@ -61,12 +97,9 @@ test("sing-box service permits route update subscriptions", async () => {
     readFile(new URL("../scripts/install-agent.sh", import.meta.url), "utf8"),
     readFile(new URL("../ops/systemd/portolan-sing-box.service", import.meta.url), "utf8"),
   ]);
-  const generatedUnit = installer.match(
-    /cat >\/etc\/systemd\/system\/portolan-sing-box\.service <<'EOF'\n([\s\S]*?)\nEOF/,
-  );
+  const generatedUnit = extractEmbeddedUnit(installer, "portolan-sing-box.service");
 
-  assert.ok(generatedUnit, "installer should contain the sing-box systemd unit");
-  assert.match(generatedUnit[1], /^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK$/m);
+  assert.match(generatedUnit, /^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK$/m);
   assert.match(unit, /^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK$/m);
 });
 
@@ -81,7 +114,9 @@ test("installer adds the nft command for port traffic without enabling the nftab
   // A failed package installation leaves whole-server traffic working.
   assert.doesNotMatch(block[1], /\bdie\b/);
   assert.doesNotMatch(installer, /systemctl [^\n]*nftables/);
-  assert.ok(block.index < installer.indexOf("systemctl restart portolan-agent.service"), "nft must be in place before the Agent starts");
+  const mainStart = installer.indexOf("rollback_armed=true");
+  const agentRestart = installer.indexOf("systemctl restart portolan-agent.service", mainStart);
+  assert.ok(agentRestart > mainStart && block.index < agentRestart, "nft must be in place before the Agent starts");
 });
 
 test("installer creates /etc/portolan and runtime directories without group-write access", async () => {
@@ -92,7 +127,7 @@ test("installer creates /etc/portolan and runtime directories without group-writ
   assert.doesNotMatch(installer, /install -d[^\n]*-m [0-7]?[0-7][2367][0-7]\b[^\n]*\/etc\/portolan/);
 });
 
-test("systemd units and installer keep start-limit and stop-timeout tuning in sync", async () => {
+test("systemd units and installer keep all service directives in sync", async () => {
   const [installer, agentUnit, singBoxUnit, realmUnit] = await Promise.all([
     readFile(new URL("../scripts/install-agent.sh", import.meta.url), "utf8"),
     readFile(new URL("../ops/systemd/portolan-agent.service", import.meta.url), "utf8"),
@@ -100,28 +135,41 @@ test("systemd units and installer keep start-limit and stop-timeout tuning in sy
     readFile(new URL("../ops/systemd/portolan-realm@.service", import.meta.url), "utf8"),
   ]);
 
-  const embeddedAgent = installer.match(
-    /cat >\/etc\/systemd\/system\/portolan-agent\.service <<'EOF'\n([\s\S]*?)\nEOF/,
-  );
-  const embeddedSingBox = installer.match(
-    /cat >\/etc\/systemd\/system\/portolan-sing-box\.service <<'EOF'\n([\s\S]*?)\nEOF/,
-  );
-  const embeddedRealm = installer.match(
-    /cat >\/etc\/systemd\/system\/portolan-realm@\.service <<'EOF'\n([\s\S]*?)\nEOF/,
-  );
+  const embeddedAgent = extractEmbeddedUnit(installer, "portolan-agent.service");
+  const embeddedSingBox = extractEmbeddedUnit(installer, "portolan-sing-box.service");
+  const embeddedRealm = extractEmbeddedUnit(installer, "portolan-realm@.service");
 
-  assert.ok(embeddedAgent && embeddedSingBox && embeddedRealm, "installer must embed all three systemd units");
+  assert.equal(normalizeUnit(embeddedAgent), normalizeUnit(agentUnit), "portolan-agent.service drifted from ops/systemd/");
+  assert.equal(normalizeUnit(embeddedSingBox), normalizeUnit(singBoxUnit), "portolan-sing-box.service drifted from ops/systemd/");
+  assert.equal(normalizeUnit(embeddedRealm), normalizeUnit(realmUnit), "portolan-realm@.service drifted from ops/systemd/");
 
   assert.match(agentUnit, /^TimeoutStopSec=6min$/m);
-  assert.match(embeddedAgent[1], /^TimeoutStopSec=6min$/m);
-
+  assert.match(embeddedAgent, /^TimeoutStopSec=6min$/m);
   for (const [label, content] of [
     ["ops sing-box", singBoxUnit],
-    ["embedded sing-box", embeddedSingBox[1]],
+    ["embedded sing-box", embeddedSingBox],
     ["ops realm", realmUnit],
-    ["embedded realm", embeddedRealm[1]],
+    ["embedded realm", embeddedRealm],
   ]) {
     assert.match(content, /^StartLimitIntervalSec=120$/m, `${label} must set StartLimitIntervalSec=120`);
     assert.match(content, /^StartLimitBurst=10$/m, `${label} must set StartLimitBurst=10`);
+  }
+});
+
+test("agent installer rolls back failed upgrades in an isolated namespace", async (t) => {
+  if (process.platform !== "linux") {
+    t.skip("requires Linux user and mount namespaces");
+    return;
+  }
+  const scriptPath = fileURLToPath(new URL("./install-agent-rollback.sh", import.meta.url));
+  try {
+    const { stdout } = await execFileAsync("sh", [scriptPath]);
+    assert.match(stdout, /PASS:/);
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === 77) {
+      t.skip("unshare is unavailable in this environment");
+      return;
+    }
+    throw err;
   }
 });

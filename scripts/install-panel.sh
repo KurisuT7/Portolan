@@ -197,7 +197,21 @@ if [ ! -f "$env_file" ] && [ -z "$public_url" ]; then
 fi
 
 tmp_dir=$(mktemp -d /tmp/portolan-install.XXXXXX)
-cleanup() { rm -rf -- "$tmp_dir"; }
+previous=""
+backup=""
+panel_was_active=false
+backup_in_progress=false
+cleanup() {
+  if [ "$backup_in_progress" = true ]; then
+    backup_in_progress=false
+    [ -z "$previous" ] || rm -rf -- "$previous" || true
+    [ -z "$backup" ] || rm -f -- "$backup" "$backup-wal" || true
+    if [ "$panel_was_active" = true ]; then
+      systemctl start portolan-panel.service >/dev/null 2>&1 || true
+    fi
+  fi
+  rm -rf -- "$tmp_dir" || true
+}
 trap cleanup EXIT HUP INT TERM
 
 download() {
@@ -309,10 +323,13 @@ backup_state_file() {
 
 # An upgrade keeps the previous binaries and a copy of the stopped database so
 # a failed start can be undone.
-previous=""
-backup=""
 if [ -x "$prefix/portolan-panel" ]; then
   previous="$prefix.previous"
+  panel_was_active=false
+  if systemctl is-active --quiet portolan-panel.service; then
+    panel_was_active=true
+  fi
+  backup_in_progress=true
   systemctl stop portolan-panel.service 2>/dev/null || true
   rm -rf -- "$previous"
   cp -a "$prefix" "$previous"
@@ -342,7 +359,18 @@ if [ -x "$prefix/portolan-panel" ]; then
       die "refusing to back up symlink: $state_dir/portolan.db-wal"
     fi
   fi
+  backup_in_progress=false
 fi
+
+wait_for_panel_health() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if curl --noproxy '*' --fail --silent --max-time 2 "http://$health_listen/healthz" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
 
 rollback_upgrade() {
   reason=$1
@@ -382,10 +410,13 @@ rollback_upgrade() {
     [ ! -f "$backup-wal" ] || install -o portolan-panel -g portolan-panel -m 0600 "$backup-wal" "$state_dir/portolan.db-wal"
   fi
   if systemctl restart portolan-panel.service >/dev/null 2>&1; then
-    if [ -n "$backup" ]; then
-      die "$reason; the previous version and database were restored. Check: journalctl -u portolan-panel"
+    if wait_for_panel_health; then
+      if [ -n "$backup" ]; then
+        die "$reason; the previous version and database were restored. Check: journalctl -u portolan-panel"
+      fi
+      die "$reason; the previous version was restored. Check: journalctl -u portolan-panel"
     fi
-    die "$reason; the previous version was restored. Check: journalctl -u portolan-panel"
+    die "$reason; rollback restored files and restarted portolan-panel.service, but it did not become healthy. Check: journalctl -u portolan-panel"
   fi
   die "$reason; rollback restored files but failed to restart portolan-panel.service. Check: journalctl -u portolan-panel"
 }
@@ -413,15 +444,7 @@ if ! install_and_start; then
   rollback_upgrade "Portolan $new_version failed to install or start"
 fi
 
-healthy=false
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if curl --noproxy '*' --fail --silent --max-time 2 "http://$health_listen/healthz" >/dev/null 2>&1; then
-    healthy=true
-    break
-  fi
-  sleep 1
-done
-if [ "$healthy" != true ]; then
+if ! wait_for_panel_health; then
   rollback_upgrade "Portolan $new_version did not become healthy"
 fi
 rm -rf -- "${previous:-$prefix.previous}"

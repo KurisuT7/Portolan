@@ -36,9 +36,21 @@ test("panel updater path unit uses PathChanged and installer guards rollback, ve
   assert.match(installer, /mv "\$prefix\/\$file\.installed" "\/etc\/systemd\/system\/\$file"/);
   assert.match(installer, /if ! install_and_start; then\n\s+rollback_upgrade /);
 
-  // Health check normalizes PORTOLAN_LISTEN and bypasses host proxy variables.
+  // Health check normalizes PORTOLAN_LISTEN, bypasses host proxy variables, and
+  // runs after both forward upgrades and rollback restarts.
   assert.match(installer, /health_listen=\$\(normalize_health_listen "\$raw_listen"\)/);
+  assert.match(installer, /wait_for_panel_health\(\) \{/);
   assert.match(installer, /curl --noproxy '\*' --fail --silent --max-time 2 "http:\/\/\$health_listen\/healthz"/);
+  assert.match(installer, /if ! wait_for_panel_health; then\n\s+rollback_upgrade /);
+  assert.match(installer, /if wait_for_panel_health; then/);
+  assert.match(installer, /restarted portolan-panel\.service, but it did not become healthy/);
+
+  // Backup failures clean up partial backup artifacts and restart a previously active panel.
+  assert.match(installer, /if systemctl is-active --quiet portolan-panel\.service; then\n\s+panel_was_active=true/);
+  assert.match(installer, /backup_in_progress=true/);
+  assert.match(installer, /backup_in_progress=false/);
+  assert.match(installer, /if \[ "\$backup_in_progress" = true \]; then\n\s+backup_in_progress=false/);
+  assert.match(installer, /systemctl start portolan-panel\.service >\/dev\/null 2>&1 \|\| true/);
 });
 
 test("panel installer rejects symlinks during upgrade and rollback in an isolated namespace", async (t) => {

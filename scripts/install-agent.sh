@@ -82,7 +82,63 @@ case "$(uname -m)" in
 esac
 
 tmp_dir=$(mktemp -d /tmp/portolan-install.XXXXXX)
-cleanup() { rm -rf -- "$tmp_dir"; }
+backup_dir="$tmp_dir/backup"
+active_realm_units="$tmp_dir/active-realm-units"
+cores_to_verify="$tmp_dir/cores-to-verify"
+rollback_armed=false
+enrolled=false
+agent_was_active=false
+sing_was_active=false
+sing_restarted=false
+realm_restarted=false
+
+rollback_install() {
+  if [ "$enrolled" = true ]; then
+    printf 'portolan install: enrollment succeeded and the new /etc/portolan/agent.json was kept (the previous token was revoked), but starting portolan-agent.service failed. Check: journalctl -u portolan-agent\n' >&2
+    return 0
+  fi
+  printf 'portolan install: upgrade failed before enrollment completed; rolling back changes...\n' >&2
+  for bin in portolan-agent sing-box realm; do
+    if [ -f "$backup_dir/bin/$bin" ]; then
+      install -o root -g root -m 0755 "$backup_dir/bin/$bin" "/usr/local/lib/portolan/$bin" || true
+    elif [ -f "$backup_dir/bin/$bin.absent" ]; then
+      rm -f -- "/usr/local/lib/portolan/$bin" || true
+    fi
+  done
+  for unit_name in portolan-agent.service portolan-sing-box.service portolan-realm@.service; do
+    if [ -f "$backup_dir/units/$unit_name" ]; then
+      install -o root -g root -m 0644 "$backup_dir/units/$unit_name" "/etc/systemd/system/$unit_name" || true
+    elif [ -f "$backup_dir/units/$unit_name.absent" ]; then
+      rm -f -- "/etc/systemd/system/$unit_name" || true
+    fi
+  done
+  if [ -f "$backup_dir/etc/agent.json" ]; then
+    install -o root -g root -m 0600 "$backup_dir/etc/agent.json" /etc/portolan/agent.json || true
+  elif [ -f "$backup_dir/etc/agent.json.absent" ]; then
+    rm -f -- /etc/portolan/agent.json || true
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [ "$sing_restarted" = true ] && [ "$sing_was_active" = true ]; then
+    systemctl restart portolan-sing-box.service >/dev/null 2>&1 || true
+  fi
+  if [ "$realm_restarted" = true ] && [ -s "$active_realm_units" ]; then
+    while IFS= read -r unit; do
+      [ -n "$unit" ] || continue
+      systemctl restart "$unit" >/dev/null 2>&1 || true
+    done <"$active_realm_units"
+  fi
+  if [ "$agent_was_active" = true ]; then
+    systemctl restart portolan-agent.service >/dev/null 2>&1 || true
+  fi
+}
+
+cleanup() {
+  if [ "$rollback_armed" = true ]; then
+    rollback_armed=false
+    rollback_install || true
+  fi
+  rm -rf -- "$tmp_dir" || true
+}
 trap cleanup EXIT HUP INT TERM
 
 download() {
@@ -125,8 +181,10 @@ realm_binary=$(find "$tmp_dir/realm" -type f -name realm -print -quit)
 [ -n "$sing_binary" ] && [ -f "$sing_binary" ] || die "sing-box archive layout is unexpected"
 [ -n "$realm_binary" ] && [ -f "$realm_binary" ] || die "Realm archive layout is unexpected"
 
-# The new cores must run on this host and accept the active configuration
-# before anything changes.
+# The new Agent and cores must run on this host, and sing-box must accept the
+# active configuration, before anything on the host changes.
+chmod 0755 "$agent_binary"
+"$agent_binary" version >/dev/null || die "the new Agent does not run on this host; nothing was changed"
 "$sing_binary" version >/dev/null || die "the new sing-box does not run on this host; nothing was changed"
 "$realm_binary" -v >/dev/null || die "the new Realm does not run on this host; nothing was changed"
 active=/etc/portolan/runtime/current/sing-box
@@ -140,21 +198,8 @@ realm_changed=true
 if same_file "$sing_binary" /usr/local/lib/portolan/sing-box; then sing_changed=false; fi
 if same_file "$realm_binary" /usr/local/lib/portolan/realm; then realm_changed=false; fi
 
-if ! getent group portolan >/dev/null 2>&1; then
-  groupadd --system portolan
-fi
-if ! id portolan >/dev/null 2>&1; then
-  useradd --system --gid portolan --home-dir /nonexistent --shell /usr/sbin/nologin portolan
-fi
-
-install -d -o root -g root -m 0755 /usr/local/lib/portolan
-install -d -o root -g portolan -m 0750 /etc/portolan
-install -d -o root -g portolan -m 2750 /etc/portolan/runtime
-install -o root -g root -m 0755 "$agent_binary" /usr/local/lib/portolan/portolan-agent
-install -o root -g root -m 0755 "$sing_binary" /usr/local/lib/portolan/sing-box
-install -o root -g root -m 0755 "$realm_binary" /usr/local/lib/portolan/realm
-
-cat >/etc/systemd/system/portolan-agent.service <<'EOF'
+mkdir -p "$tmp_dir/units"
+cat >"$tmp_dir/units/portolan-agent.service" <<'EOF'
 [Unit]
 Description=Portolan desired-state agent
 After=network-online.target
@@ -182,7 +227,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 WantedBy=multi-user.target
 EOF
 
-cat >/etc/systemd/system/portolan-sing-box.service <<'EOF'
+cat >"$tmp_dir/units/portolan-sing-box.service" <<'EOF'
 [Unit]
 Description=Portolan managed sing-box core
 After=network-online.target
@@ -214,7 +259,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 WantedBy=multi-user.target
 EOF
 
-cat >/etc/systemd/system/portolan-realm@.service <<'EOF'
+cat >"$tmp_dir/units/portolan-realm@.service" <<'EOF'
 [Unit]
 Description=Portolan Realm forwarding instance %i
 After=network-online.target
@@ -245,6 +290,61 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 WantedBy=multi-user.target
 EOF
 
+# Record only Portolan-owned service state and back up existing files before
+# changing anything on the host.
+: >"$active_realm_units"
+if systemctl is-active --quiet portolan-agent.service; then
+  agent_was_active=true
+fi
+if systemctl is-active --quiet portolan-sing-box.service; then
+  sing_was_active=true
+fi
+systemctl list-units --type=service --state=active --plain --no-legend 'portolan-realm@*' 2>/dev/null |
+  awk '$1 ~ /^portolan-realm@[^[:space:]]+\.service$/ { print $1 }' >"$active_realm_units" || true
+
+mkdir -p "$backup_dir/bin" "$backup_dir/units" "$backup_dir/etc"
+for bin in portolan-agent sing-box realm; do
+  if [ -f "/usr/local/lib/portolan/$bin" ]; then
+    cp -p "/usr/local/lib/portolan/$bin" "$backup_dir/bin/$bin"
+  else
+    : >"$backup_dir/bin/$bin.absent"
+  fi
+done
+for unit_name in portolan-agent.service portolan-sing-box.service portolan-realm@.service; do
+  if [ -f "/etc/systemd/system/$unit_name" ]; then
+    cp -p "/etc/systemd/system/$unit_name" "$backup_dir/units/$unit_name"
+  else
+    : >"$backup_dir/units/$unit_name.absent"
+  fi
+done
+if [ -f /etc/portolan/agent.json ]; then
+  cp -p /etc/portolan/agent.json "$backup_dir/etc/agent.json"
+else
+  : >"$backup_dir/etc/agent.json.absent"
+fi
+
+rollback_armed=true
+if [ "$agent_was_active" = true ]; then
+  systemctl stop portolan-agent.service || true
+fi
+
+if ! getent group portolan >/dev/null 2>&1; then
+  groupadd --system portolan
+fi
+if ! id portolan >/dev/null 2>&1; then
+  useradd --system --gid portolan --home-dir /nonexistent --shell /usr/sbin/nologin portolan
+fi
+
+install -d -o root -g root -m 0755 /usr/local/lib/portolan
+install -d -o root -g portolan -m 0750 /etc/portolan
+install -d -o root -g portolan -m 2750 /etc/portolan/runtime
+install -o root -g root -m 0755 "$agent_binary" /usr/local/lib/portolan/portolan-agent
+install -o root -g root -m 0755 "$sing_binary" /usr/local/lib/portolan/sing-box
+install -o root -g root -m 0755 "$realm_binary" /usr/local/lib/portolan/realm
+for unit_name in portolan-agent.service portolan-sing-box.service portolan-realm@.service; do
+  install -o root -g root -m 0644 "$tmp_dir/units/$unit_name" "/etc/systemd/system/$unit_name"
+done
+
 # Node and forward traffic is counted by the nft command. Install the
 # distribution's nftables package when it is missing. The package's own
 # service is not enabled, so the host firewall does not change.
@@ -268,25 +368,43 @@ if ! has_nft; then
   has_nft || printf 'warning: nftables could not be installed; only whole-server traffic is counted until the nft command is available.\n' >&2
 fi
 
+systemctl daemon-reload
+# Restart changed active cores and verify they stay active before enrolling,
+# so a failed core upgrade can roll back while the previous Agent token is
+# still valid.
+: >"$cores_to_verify"
+if [ "$sing_changed" = true ] && [ "$sing_was_active" = true ]; then
+  sing_restarted=true
+  systemctl restart portolan-sing-box.service
+  printf '%s\n' "portolan-sing-box.service" >>"$cores_to_verify"
+fi
+if [ "$realm_changed" = true ] && [ -s "$active_realm_units" ]; then
+  realm_restarted=true
+  while IFS= read -r unit; do
+    [ -n "$unit" ] || continue
+    systemctl restart "$unit"
+    printf '%s\n' "$unit" >>"$cores_to_verify"
+  done <"$active_realm_units"
+fi
+if [ -s "$cores_to_verify" ]; then
+  sleep 2
+  while IFS= read -r unit; do
+    [ -n "$unit" ] || continue
+    systemctl is-active --quiet "$unit" || die "$unit did not stay active after upgrade"
+  done <"$cores_to_verify"
+fi
+
 printf 'Enrolling Portolan Agent...\n'
 /usr/local/lib/portolan/portolan-agent enroll --panel "$panel_url" --token "$enrollment_token" --config /etc/portolan/agent.json
+enrolled=true
 chown root:root /etc/portolan/agent.json
 chmod 0600 /etc/portolan/agent.json
 
-systemctl daemon-reload
-# Running cores keep executing a replaced binary until they restart. The new
-# enrollment revoked the previous Agent token, so it cannot fetch a job meanwhile.
-if [ "$sing_changed" = true ] && systemctl is-active --quiet portolan-sing-box.service; then
-  systemctl restart portolan-sing-box.service
-fi
-if [ "$realm_changed" = true ]; then
-  systemctl list-units --type=service --state=active --plain --no-legend 'portolan-realm@*' |
-    while read -r unit _; do systemctl restart "$unit"; done
-fi
 systemctl enable portolan-agent.service
 # `enable --now` does not restart an already running Agent after a reinstall.
 # Always restart so the process loads the newly enrolled server ID and token.
 systemctl restart portolan-agent.service
+rollback_armed=false
 printf '\nPortolan Agent is installed. Existing proxy services were not modified.\n'
 /usr/local/lib/portolan/sing-box version | head -n 1
 /usr/local/lib/portolan/realm -v
