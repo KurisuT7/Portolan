@@ -75,15 +75,15 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - run: scripts/build-release.sh v0.0.0-ci
+      - run: scripts/build-release.sh v0.0.0
       - name: Install with systemd and log in
         run: |
-          sudo sh release/install-panel.sh --archive release/portolan_0.0.0-ci_linux_amd64.tar.gz \
+          sudo sh release/install-panel.sh --archive release/portolan_0.0.0_linux_amd64.tar.gz \
             --public-url https://panel.example.com | tee "$RUNNER_TEMP/install.log"
           systemctl is-active portolan-panel.service
           test "$(sudo stat -c '%a %U' /etc/portolan-panel/panel.env)" = "600 root"
           test "$(sudo stat -c '%U' /var/lib/portolan-panel/portolan.db)" = portolan-panel
-          curl -fsS http://127.0.0.1:8088/healthz | grep -q '"version":"v0.0.0-ci"'
+          curl -fsS http://127.0.0.1:8088/healthz | grep -q '"version":"v0.0.0"'
           curl -fsSI http://127.0.0.1:8088/ | grep -qi "^content-security-policy: default-src 'self'"
           token=$(sudo sed -n 's/^PORTOLAN_ADMIN_TOKEN=//p' /etc/portolan-panel/panel.env)
           grep -qF "$token" "$RUNNER_TEMP/install.log"
@@ -102,7 +102,7 @@ jobs:
       - name: Upgrade keeps data and configuration
         run: |
           before=$(sudo sha256sum /etc/portolan-panel/panel.env)
-          sudo sh release/install-panel.sh --archive release/portolan_0.0.0-ci_linux_amd64.tar.gz
+          sudo sh release/install-panel.sh --archive release/portolan_0.0.0_linux_amd64.tar.gz
           test "$(sudo sha256sum /etc/portolan-panel/panel.env)" = "$before"
           test "$(sudo stat -c '%a %U' /var/lib/portolan-panel-update/backups)" = "700 root"
           sudo ls /var/lib/portolan-panel-update/backups | grep -q '^portolan-.*\.db$'
@@ -118,7 +118,7 @@ jobs:
             sleep 2
           done
           cat /var/lib/portolan-panel-update/status.json
-          grep -q '"state":"succeeded","from":"v0.0.0-ci","target":"v0.2.1"' /var/lib/portolan-panel-update/status.json
+          grep -q '"state":"succeeded","from":"v0.0.0","target":"v0.2.1"' /var/lib/portolan-panel-update/status.json
           curl -fsS http://127.0.0.1:8088/healthz | grep -q '"version":"v0.2.1"'
           test ! -e /var/lib/portolan-panel/update-request
       - name: Run the container image
@@ -129,7 +129,7 @@ jobs:
           docker run -d --name portolan --network host --env-file "$RUNNER_TEMP/panel.env" \
             -v portolan-data:/var/lib/portolan-panel portolan:ci
           for attempt in $(seq 1 20); do curl -fsS http://127.0.0.1:18088/healthz && break; sleep 1; done
-          curl -fsS http://127.0.0.1:18088/healthz | grep -q '"version":"v0.0.0-ci"'
+          curl -fsS http://127.0.0.1:18088/healthz | grep -q '"version":"v0.0.0"'
           test "$(docker inspect -f '{{.Config.User}}' portolan:ci)" = "65532:65532"
           docker exec portolan /usr/local/lib/portolan-panel/portolan-panel version
           docker logs portolan 2>&1 | grep -q "portolan panel listening"
@@ -141,5 +141,5 @@ jobs:
           cp "$RUNNER_TEMP/panel.env" "$RUNNER_TEMP/compose/panel.env"
           docker compose -f "$RUNNER_TEMP/compose/compose.yaml" up -d
           for attempt in $(seq 1 20); do curl -fsS http://127.0.0.1:18089/healthz && break; sleep 1; done
-          curl -fsS http://127.0.0.1:18089/healthz | grep -q '"version":"v0.0.0-ci"'
+          curl -fsS http://127.0.0.1:18089/healthz | grep -q '"version":"v0.0.0"'
           docker compose -f "$RUNNER_TEMP/compose/compose.yaml" down
