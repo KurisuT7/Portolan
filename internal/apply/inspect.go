@@ -86,10 +86,13 @@ func Inspect(ctx context.Context, options Options) (model.RuntimeStatus, error) 
 
 // ActivePorts lists the ports the services of the active release listen on.
 func ActivePorts(runtimeRoot string) ([]uint16, error) {
-	release, err := filepath.EvalSymlinks(filepath.Join(runtimeRoot, "current"))
-	if errors.Is(err, os.ErrNotExist) {
+	current := filepath.Join(runtimeRoot, "current")
+	if _, err := os.Lstat(current); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
+	release, err := filepath.EvalSymlinks(current)
 	if err != nil {
 		return nil, err
 	}

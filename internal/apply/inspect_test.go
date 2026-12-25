@@ -3,6 +3,7 @@ package apply
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -77,6 +78,32 @@ func TestActivePortsListEveryListenerOfTheActiveRelease(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ports, []uint16{24443, 30000, 30001}) {
 		t.Fatalf("ports = %v", ports)
+	}
+}
+
+func TestActivePortsReturnsErrorOnDanglingCurrentSymlink(t *testing.T) {
+	o, _ := recordedOptions(t)
+	missing := filepath.Join(o.RuntimeRoot, "releases", "999")
+	if err := os.Symlink(missing, filepath.Join(o.RuntimeRoot, "current")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	ports, err := ActivePorts(o.RuntimeRoot)
+	if err == nil {
+		t.Fatalf("dangling current symlink returned ports=%v, want error", ports)
+	}
+}
+
+func TestActivePortsReturnsErrorOnCorruptManifest(t *testing.T) {
+	o, _ := recordedOptions(t)
+	current := filepath.Join(o.RuntimeRoot, "current")
+	if err := os.MkdirAll(current, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(current, "manifest.json"), []byte("{invalid"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if ports, err := ActivePorts(o.RuntimeRoot); err == nil {
+		t.Fatalf("corrupt manifest returned ports=%v, want error", ports)
 	}
 }
 

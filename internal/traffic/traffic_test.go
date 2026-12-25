@@ -191,3 +191,35 @@ func TestReportExplainsMissingNFT(t *testing.T) {
 		t.Fatalf("report is not acceptable to the panel: %v", err)
 	}
 }
+
+func TestReportWithPortErrorPreservesInterfacesWithoutTouchingNFT(t *testing.T) {
+	t.Parallel()
+	root := procFixture(t, map[string]string{
+		"sys/kernel/random/boot_id": "boot-42\n",
+		"net/dev":                   netDev,
+		"net/route":                 ipv4Routes,
+		"net/ipv6_route":            ipv6Routes,
+	})
+	var calls []string
+	accounting := fakeNFT(t, listing, &calls)
+	if _, _, err := accounting.Counters(context.Background(), "boot-42", []uint16{443}); err != nil {
+		t.Fatal(err)
+	}
+	calls = nil
+
+	collector := Collector{ProcRoot: root, Accounting: accounting}
+	report := collector.ReportWithPortError(model.TrafficPortsFailed)
+	if len(calls) != 0 {
+		t.Fatalf("ReportWithPortError unexpectedly invoked nft: %q", calls)
+	}
+	if report.BootID != "boot-42" || report.PortError != model.TrafficPortsFailed || report.PortEpoch != "" || report.Ports == nil || len(report.Ports) != 0 {
+		t.Fatalf("unexpected report: %#v", report)
+	}
+	wantInterfaces := []model.InterfaceTraffic{{Name: "eth0", RX: 9876543210, TX: 1234567890}, {Name: "wg0", RX: 4000, TX: 3000}}
+	if !reflect.DeepEqual(report.Interfaces, wantInterfaces) {
+		t.Fatalf("interfaces = %#v, want %#v", report.Interfaces, wantInterfaces)
+	}
+	if err := report.Validate(); err != nil {
+		t.Fatalf("report is not acceptable to the panel: %v", err)
+	}
+}

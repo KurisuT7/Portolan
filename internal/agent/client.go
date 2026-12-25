@@ -528,14 +528,21 @@ func (c *Client) runTrafficLoop(ctx context.Context) error {
 // reportTraffic sends the current counters of the host's public interfaces
 // and of every port the active release or an existing node listens on.
 func (c *Client) reportTraffic(ctx context.Context) error {
+	c.statusMu.Lock()
 	ports, err := applyconfig.ActivePorts(c.config.RuntimeRoot)
+	c.statusMu.Unlock()
+
+	var report model.TrafficReport
 	if err != nil {
-		slog.Warn("active release ports are unavailable for traffic counting", "error", err)
+		slog.Warn("failed to read active release ports for traffic accounting; skipping nftables update", "error", err)
+		report = c.traffic.ReportWithPortError(model.TrafficPortsFailed)
+	} else {
+		c.discoveredMu.Lock()
+		ports = append(ports, c.discoveredPorts...)
+		c.discoveredMu.Unlock()
+		report = c.traffic.Report(ctx, ports)
 	}
-	c.discoveredMu.Lock()
-	ports = append(ports, c.discoveredPorts...)
-	c.discoveredMu.Unlock()
-	body, err := json.Marshal(c.traffic.Report(ctx, ports))
+	body, err := json.Marshal(report)
 	if err != nil {
 		return err
 	}

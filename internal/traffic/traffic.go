@@ -34,9 +34,7 @@ type Collector struct {
 	Accounting *Accounting
 }
 
-// Report reads every counter that is available. Missing interface counters
-// leave the list empty; missing port counters are explained by PortError.
-func (c *Collector) Report(ctx context.Context, ports []uint16) model.TrafficReport {
+func (c *Collector) baseReport() model.TrafficReport {
 	procRoot := c.ProcRoot
 	if procRoot == "" {
 		procRoot = "/proc"
@@ -47,6 +45,13 @@ func (c *Collector) Report(ctx context.Context, ports []uint16) model.TrafficRep
 	} else {
 		report.Interfaces = interfaces
 	}
+	return report
+}
+
+// Report reads every counter that is available. Missing interface counters
+// leave the list empty; missing port counters are explained by PortError.
+func (c *Collector) Report(ctx context.Context, ports []uint16) model.TrafficReport {
+	report := c.baseReport()
 	epoch, counters, err := c.Accounting.Counters(ctx, report.BootID, ports)
 	switch {
 	case errors.Is(err, ErrNFTMissing):
@@ -58,6 +63,15 @@ func (c *Collector) Report(ctx context.Context, ports []uint16) model.TrafficRep
 		report.PortEpoch = epoch
 		report.Ports = counters
 	}
+	return report
+}
+
+// ReportWithPortError reports the host's interface counters without querying
+// or modifying nftables, recording portError as the reason port counters were
+// skipped.
+func (c *Collector) ReportWithPortError(portError string) model.TrafficReport {
+	report := c.baseReport()
+	report.PortError = portError
 	return report
 }
 

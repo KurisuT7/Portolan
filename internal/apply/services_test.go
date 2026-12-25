@@ -97,12 +97,12 @@ func TestPlanOnlyChangesAffectedServices(t *testing.T) {
 	before := releaseFixture(t, o, "before", a, b, sing)
 	a.TargetPort = 8443
 	after := releaseFixture(t, o, "after", a, b, sing)
-	plan, err := planServices(context.Background(), o, before, after)
+	plan, recovers, err := planServices(context.Background(), o, before, after)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []serviceChange{{unit: "portolan-realm@a.service", before: true, after: true}}; !reflect.DeepEqual(plan, want) {
-		t.Fatalf("plan = %#v, want %#v", plan, want)
+	if want := []serviceChange{{unit: "portolan-realm@a.service", before: true, after: true}}; !reflect.DeepEqual(plan, want) || len(recovers) != 0 {
+		t.Fatalf("plan = %#v, recovers = %#v, want %#v", plan, recovers, want)
 	}
 	if err := activateServices(context.Background(), o, plan, nil); err != nil {
 		t.Fatal(err)
@@ -115,22 +115,26 @@ func TestPlanOnlyChangesAffectedServices(t *testing.T) {
 			t.Fatalf("unrelated service touched: %s", call)
 		}
 	}
-	plan, err = planServices(context.Background(), o, after, after)
-	if err != nil || len(plan) != 0 {
-		t.Fatalf("identical snapshot: %#v, %v", plan, err)
+	plan, recovers, err = planServices(context.Background(), o, after, after)
+	if err != nil || len(plan) != 0 || len(recovers) != 0 {
+		t.Fatalf("identical snapshot: changes=%#v recovers=%#v err=%v", plan, recovers, err)
 	}
 }
 
-func TestPlanRecoversStoppedAndFailedUnchangedUnits(t *testing.T) {
+func TestPlanRecoversStoppedFailedAndFlappingUnchangedUnits(t *testing.T) {
 	o, _ := recordedOptions(t)
-	healthy, stopped, failed := realmForward("healthy", 20001), realmForward("stopped", 20002), realmForward("failed", 20003)
-	release := releaseFixture(t, o, "release", healthy, stopped, failed)
+	healthy := realmForward("healthy", 20001)
+	stopped := realmForward("stopped", 20002)
+	failed := realmForward("failed", 20003)
+	flapping := realmForward("flapping", 20004)
+	release := releaseFixture(t, o, "release", healthy, stopped, failed, flapping)
 
 	var calls []string
 	states := map[string]string{
-		"portolan-realm@healthy.service": runningUnit,
-		"portolan-realm@stopped.service": "ActiveState=inactive\nSubState=dead\nMainPID=0",
-		"portolan-realm@failed.service":  "ActiveState=failed\nSubState=failed\nMainPID=0",
+		"portolan-realm@healthy.service":  runningUnit,
+		"portolan-realm@stopped.service":  "ActiveState=inactive\nSubState=dead\nMainPID=0",
+		"portolan-realm@failed.service":   "ActiveState=failed\nSubState=failed\nMainPID=0",
+		"portolan-realm@flapping.service": "ActiveState=activating\nSubState=auto-restart\nMainPID=0",
 	}
 	o.RunCommand = func(_ context.Context, _ string, args ...string) (string, error) {
 		calls = append(calls, strings.Join(args, " "))
@@ -138,6 +142,9 @@ func TestPlanRecoversStoppedAndFailedUnchangedUnits(t *testing.T) {
 		switch args[0] {
 		case "show":
 			return states[unit], nil
+		case "stop":
+			states[unit] = "ActiveState=inactive\nSubState=dead\nMainPID=0"
+			return "", nil
 		case "reset-failed":
 			// Non-failed units may fail reset-failed; recovery must ignore it.
 			if unit == "portolan-realm@stopped.service" {
@@ -152,24 +159,32 @@ func TestPlanRecoversStoppedAndFailedUnchangedUnits(t *testing.T) {
 		}
 	}
 
-	plan, err := planServices(context.Background(), o, release, release)
+	changes, recovers, err := planServices(context.Background(), o, release, release)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []serviceChange{
-		{unit: "portolan-realm@failed.service", before: true, after: true, recover: true},
-		{unit: "portolan-realm@stopped.service", before: true, after: true, recover: true},
+	if len(changes) != 0 {
+		t.Fatalf("unexpected changes: %#v", changes)
 	}
-	if !reflect.DeepEqual(plan, want) {
-		t.Fatalf("plan = %#v, want %#v", plan, want)
+	want := []serviceRecovery{
+		{unit: "portolan-realm@failed.service", state: unitStatus{active: "failed", sub: "failed"}},
+		{unit: "portolan-realm@flapping.service", state: unitStatus{active: "activating", sub: "auto-restart"}},
+		{unit: "portolan-realm@stopped.service", state: unitStatus{active: "inactive", sub: "dead"}},
 	}
-	if err := activateServices(context.Background(), o, plan, nil); err != nil {
+	if !reflect.DeepEqual(recovers, want) {
+		t.Fatalf("recovers = %#v, want %#v", recovers, want)
+	}
+	if err := recoverServices(context.Background(), o, recovers, nil); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(calls, "\n")
 	for _, expected := range []string{
+		"stop portolan-realm@failed.service",
 		"reset-failed portolan-realm@failed.service",
 		"enable --now portolan-realm@failed.service",
+		"stop portolan-realm@flapping.service",
+		"reset-failed portolan-realm@flapping.service",
+		"enable --now portolan-realm@flapping.service",
 		"reset-failed portolan-realm@stopped.service",
 		"enable --now portolan-realm@stopped.service",
 	} {
@@ -178,8 +193,8 @@ func TestPlanRecoversStoppedAndFailedUnchangedUnits(t *testing.T) {
 		}
 	}
 	for _, call := range calls {
-		if strings.HasPrefix(call, "stop ") {
-			t.Errorf("recovery should not stop unchanged downed unit: %s", call)
+		if call == "stop portolan-realm@stopped.service" {
+			t.Errorf("inactive/dead unit should not be stopped before start: %s", call)
 		}
 		if !strings.HasPrefix(call, "show ") && strings.Contains(call, "@healthy.") {
 			t.Errorf("healthy unchanged unit was touched: %s", call)
@@ -189,31 +204,97 @@ func TestPlanRecoversStoppedAndFailedUnchangedUnits(t *testing.T) {
 	// SkipServiceActions must not query systemd or schedule recovery.
 	calls = nil
 	o.SkipServiceActions = true
-	plan, err = planServices(context.Background(), o, release, release)
-	if err != nil || len(plan) != 0 || len(calls) != 0 {
-		t.Fatalf("SkipServiceActions plan=%#v calls=%v err=%v", plan, calls, err)
+	changes, recovers, err = planServices(context.Background(), o, release, release)
+	if err != nil || len(changes) != 0 || len(recovers) != 0 || len(calls) != 0 {
+		t.Fatalf("SkipServiceActions changes=%#v recovers=%#v calls=%v err=%v", changes, recovers, calls, err)
 	}
 }
 
-func TestRollbackLeavesRecoveredUnchangedUnitUntouched(t *testing.T) {
-	o, calls := recordedOptions(t)
-	previous := releaseFixture(t, o, "previous")
-	current := releaseFixture(t, o, "candidate")
-	if err := switchCurrent(o.RuntimeRoot, current); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
+func TestRecoverServicesStopsFailedUnitAndContinuesOtherRecoveries(t *testing.T) {
+	o, _ := recordedOptions(t)
+	var calls []string
+	brokenShows := 0
+	o.RunCommand = func(_ context.Context, _ string, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		unit := args[len(args)-1]
+		if args[0] == "show" && unit == "portolan-realm@broken.service" {
+			brokenShows++
+			if brokenShows == 1 {
+				return runningUnit, nil
+			}
+			return "ActiveState=activating\nSubState=auto-restart\nMainPID=0", nil
+		}
+		if args[0] == "show" {
+			return runningUnit, nil
+		}
+		return "", nil
 	}
-	plan := []serviceChange{
-		{unit: "changed", before: true, after: true},
-		{unit: "recovered", before: true, after: true, recover: true},
+
+	recovers := []serviceRecovery{
+		{unit: "portolan-realm@broken.service", state: unitStatus{active: "activating", sub: "auto-restart"}},
+		{unit: "portolan-realm@good.service", state: unitStatus{active: "inactive", sub: "dead"}},
 	}
-	if err := rollback(context.Background(), o, previous, plan); err != nil {
-		t.Fatal(err)
+	err := recoverServices(context.Background(), o, recovers, nil)
+	if err == nil || !strings.Contains(err.Error(), "portolan-realm@broken.service") {
+		t.Fatalf("expected error for broken recovery, got %v", err)
 	}
-	for _, call := range *calls {
-		if strings.Contains(call, "recovered") {
-			t.Fatalf("rollback touched recovered unchanged unit: %s", call)
+	var brokenStops int
+	for _, call := range calls {
+		if call == "stop portolan-realm@broken.service" {
+			brokenStops++
 		}
 	}
+	if brokenStops != 2 {
+		t.Fatalf("broken unit stops = %d, want 2 (before start and after failure); calls=%v", brokenStops, calls)
+	}
+	if !strings.Contains(strings.Join(calls, "\n"), "enable --now portolan-realm@good.service") {
+		t.Fatalf("remaining recovery was skipped: %v", calls)
+	}
+}
+
+func TestActivateServicesStopsAlreadyRunningAddedUnit(t *testing.T) {
+	t.Run("stops active unit when before is false", func(t *testing.T) {
+		o, calls := recordedOptions(t)
+		if err := activateServices(context.Background(), o, []serviceChange{{unit: "portolan-sing-box.service", before: false, after: true}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantPrefix := []string{
+			"show --property=ActiveState,SubState,MainPID portolan-sing-box.service",
+			"stop portolan-sing-box.service",
+			"reset-failed portolan-sing-box.service",
+			"enable --now portolan-sing-box.service",
+		}
+		if len(*calls) < len(wantPrefix) || !reflect.DeepEqual((*calls)[:len(wantPrefix)], wantPrefix) {
+			t.Fatalf("calls = %v, want prefix %v", *calls, wantPrefix)
+		}
+	})
+
+	t.Run("skips stop for inactive dead unit when before is false", func(t *testing.T) {
+		o, _ := recordedOptions(t)
+		var calls []string
+		enabled := false
+		o.RunCommand = func(_ context.Context, _ string, args ...string) (string, error) {
+			calls = append(calls, strings.Join(args, " "))
+			switch args[0] {
+			case "enable":
+				enabled = true
+			case "show":
+				if !enabled {
+					return "ActiveState=inactive\nSubState=dead\nMainPID=0", nil
+				}
+				return runningUnit, nil
+			}
+			return "", nil
+		}
+		if err := activateServices(context.Background(), o, []serviceChange{{unit: "portolan-sing-box.service", before: false, after: true}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range calls {
+			if strings.HasPrefix(call, "stop ") {
+				t.Fatalf("inactive/dead added unit was stopped: %v", calls)
+			}
+		}
+	})
 }
 
 func TestRestartUnitsResetsFailedStateBeforeRestarting(t *testing.T) {
@@ -266,10 +347,18 @@ func TestActivationRejectsServiceThatDoesNotStayRunning(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			o, _ := recordedOptions(t)
+			enabled := false
 			shows := 0
 			o.RunCommand = func(_ context.Context, _ string, args ...string) (string, error) {
+				if args[0] == "enable" {
+					enabled = true
+					return "", nil
+				}
 				if args[0] != "show" {
 					return "", nil
+				}
+				if !enabled {
+					return "ActiveState=inactive\nSubState=dead\nMainPID=0", nil
 				}
 				shows++
 				if shows == 1 {
@@ -467,10 +556,18 @@ func TestActivationWaitsForSlowListeners(t *testing.T) {
 
 	o, _ := recordedOptions(t)
 	o.ProcRoot = procFixture(t, []string{"1001"}, map[string][]string{"tcp6": {}})
+	enabled := false
 	shows := 0
 	o.RunCommand = func(_ context.Context, _ string, args ...string) (string, error) {
+		if args[0] == "enable" {
+			enabled = true
+			return "", nil
+		}
 		if args[0] != "show" {
 			return "", nil
+		}
+		if !enabled {
+			return "ActiveState=inactive\nSubState=dead\nMainPID=0", nil
 		}
 		// The core binds its port only after a few status checks.
 		if shows++; shows == 3 {
@@ -497,16 +594,31 @@ func TestExpectedListenersFollowEnginesAndNetworks(t *testing.T) {
 	sing.Networks = []string{"udp"}
 	disabled := realmForward("off", 30002)
 	disabled.Enabled = false
+	stls := &model.ShadowTLSSpec{Password: "stls-password", HandshakeServer: "aws.amazon.com", HandshakePort: 443}
 	payload := agentproto.SyncPayload{
-		Nodes:    []model.Node{{ID: "n", ListenPort: 443, Enabled: true}},
+		Nodes: []model.Node{
+			{ID: "reality", Protocol: model.ProtocolReality, ListenPort: 443, Enabled: true},
+			{ID: "ss", Protocol: model.ProtocolShadowsocks, ListenPort: 8388, Enabled: true},
+			{ID: "ss-stls", Protocol: model.ProtocolShadowsocks, ListenPort: 8443, Enabled: true, ShadowTLS: stls},
+			{ID: "snell", Protocol: model.ProtocolSnell, ListenPort: 6160, Enabled: true},
+			{ID: "snell-stls", Protocol: model.ProtocolSnell, ListenPort: 6443, Enabled: true, ShadowTLS: stls},
+			{ID: "ss-off", Protocol: model.ProtocolShadowsocks, ListenPort: 8999, Enabled: false},
+		},
 		Forwards: []model.Forward{realmForward("r", 30000), sing, disabled},
 	}
 	want := map[string][]listener{
-		"portolan-sing-box.service": {{"tcp", 443}, {"udp", 30001}},
-		"portolan-realm@r.service":  {{"tcp", 30000}, {"udp", 30000}},
+		"portolan-sing-box.service": {
+			{"tcp", 443},
+			{"tcp", 8388}, {"udp", 8388},
+			{"tcp", 8443}, {"udp", 8443},
+			{"tcp", 6160},
+			{"tcp", 6443},
+			{"udp", 30001},
+		},
+		"portolan-realm@r.service": {{"tcp", 30000}, {"udp", 30000}},
 	}
 	if got := expectedListeners(o, payload); !reflect.DeepEqual(got, want) {
-		t.Fatalf("listeners = %#v", got)
+		t.Fatalf("listeners = %#v, want %#v", got, want)
 	}
 }
 

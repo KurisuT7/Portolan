@@ -35,14 +35,19 @@ var (
 // for over a minute before the core still has to bind its ports.
 const rollbackTimeout = 5 * time.Minute
 
-// serviceChange describes a configuration change or a downed unchanged unit
-// that needs to be started again. Healthy unchanged services keep their
-// existing connections.
+// serviceChange describes a configuration addition, modification or removal.
+// Healthy unchanged services keep their existing connections.
 type serviceChange struct {
-	unit    string
-	before  bool
-	after   bool
-	recover bool
+	unit   string
+	before bool
+	after  bool
+}
+
+// serviceRecovery describes an unchanged unit that is not active/running and
+// needs to be started again after configuration changes are committed.
+type serviceRecovery struct {
+	unit  string
+	state unitStatus
 }
 
 // listener is a socket a unit must own once it is running.
@@ -62,14 +67,18 @@ type unitStatus struct {
 	pid    int
 }
 
-func planServices(ctx context.Context, options Options, before, after string) ([]serviceChange, error) {
+func isUnitStopped(state unitStatus) bool {
+	return state.active == "inactive" && state.sub == "dead"
+}
+
+func planServices(ctx context.Context, options Options, before, after string) ([]serviceChange, []serviceRecovery, error) {
 	old, err := serviceConfigs(options, before)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	next, err := serviceConfigs(options, after)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	units := make([]string, 0, len(old)+len(next))
 	for unit := range old {
@@ -80,6 +89,7 @@ func planServices(ctx context.Context, options Options, before, after string) ([
 	}
 	slices.Sort(units)
 	var changes []serviceChange
+	var recovers []serviceRecovery
 	for _, unit := range slices.Compact(units) {
 		previous, existed := old[unit]
 		desired, exists := next[unit]
@@ -89,17 +99,17 @@ func planServices(ctx context.Context, options Options, before, after string) ([
 			}
 			state, err := showUnit(ctx, options, unit)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if state.active == "active" && state.sub == "running" {
 				continue
 			}
-			changes = append(changes, serviceChange{unit: unit, before: true, after: true, recover: true})
+			recovers = append(recovers, serviceRecovery{unit: unit, state: state})
 			continue
 		}
 		changes = append(changes, serviceChange{unit: unit, before: existed, after: exists})
 	}
-	return changes, nil
+	return changes, recovers, nil
 }
 
 func serviceConfigs(options Options, release string) (map[string][]byte, error) {
@@ -160,12 +170,17 @@ func serviceConfigs(options Options, release string) (map[string][]byte, error) 
 }
 
 // expectedListeners lists the TCP listeners and UDP sockets every unit of a
-// snapshot must own. Protocol inbounds are checked on TCP, which all of them use.
+// snapshot must own. Every protocol inbound listens on TCP; Shadowsocks nodes
+// also bind UDP on the same port, including when wrapped in ShadowTLS.
 func expectedListeners(options Options, payload agentproto.SyncPayload) map[string][]listener {
 	listeners := map[string][]listener{}
 	for _, node := range payload.Nodes {
-		if node.Enabled {
-			listeners[options.SingBoxService] = append(listeners[options.SingBoxService], listener{"tcp", node.ListenPort})
+		if !node.Enabled {
+			continue
+		}
+		listeners[options.SingBoxService] = append(listeners[options.SingBoxService], listener{"tcp", node.ListenPort})
+		if node.Protocol == model.ProtocolShadowsocks {
+			listeners[options.SingBoxService] = append(listeners[options.SingBoxService], listener{"udp", node.ListenPort})
 		}
 	}
 	for _, forward := range payload.Forwards {
@@ -197,11 +212,24 @@ func resetFailedUnit(ctx context.Context, options Options, unit string) {
 
 func activateServices(ctx context.Context, options Options, changes []serviceChange, listeners map[string][]listener) error {
 	// Release all changed listeners before starting replacements, including
-	// engine changes and port swaps between two instances.
+	// engine changes, port swaps between two instances, and units that are
+	// already running when no previous release symlink was present.
 	for _, change := range changes {
-		if change.before && !change.recover {
+		if change.before {
 			if err := serviceCommand(ctx, options, "stop", change.unit); err != nil {
 				return err
+			}
+			continue
+		}
+		if change.after {
+			state, err := showUnit(ctx, options, change.unit)
+			if err != nil {
+				return err
+			}
+			if !isUnitStopped(state) {
+				if err := serviceCommand(ctx, options, "stop", change.unit); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -220,6 +248,33 @@ func activateServices(ctx context.Context, options Options, changes []serviceCha
 		started = append(started, unit)
 	}
 	return verifyStarted(ctx, options, started, listeners)
+}
+
+// recoverServices restarts unchanged units that were not active/running. Each
+// unit is recovered independently: a flapping unit is stopped before starting,
+// and a failed recovery is stopped to break crash-loops without affecting other
+// recoveries or rolling back the committed release.
+func recoverServices(ctx context.Context, options Options, recovers []serviceRecovery, listeners map[string][]listener) error {
+	var failures []error
+	for _, item := range recovers {
+		if !isUnitStopped(item.state) {
+			if err := serviceCommand(ctx, options, "stop", item.unit); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		}
+		unit, err := startUnit(ctx, options, item.unit)
+		if err == nil {
+			err = verifyStarted(ctx, options, []startedUnit{unit}, listeners)
+		}
+		if err != nil {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+			stopErr := serviceCommand(stopCtx, options, "stop", item.unit)
+			cancel()
+			failures = append(failures, err, stopErr)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func startUnit(ctx context.Context, options Options, unit string) (startedUnit, error) {
@@ -396,7 +451,7 @@ func rollback(ctx context.Context, options Options, previous string, changes []s
 	// of all remaining units. Never touch an unchanged instance.
 	var failures []error
 	for _, change := range changes {
-		if change.after && !change.recover {
+		if change.after {
 			failures = append(failures, serviceCommand(ctx, options, "stop", change.unit))
 		}
 	}
@@ -409,9 +464,6 @@ func rollback(ctx context.Context, options Options, previous string, changes []s
 	}
 	var restored []startedUnit
 	for _, change := range changes {
-		if change.recover {
-			continue
-		}
 		if !change.before {
 			failures = append(failures, serviceCommand(ctx, options, "disable", change.unit))
 			continue

@@ -83,26 +83,38 @@ func Apply(ctx context.Context, payload agentproto.SyncPayload, options Options)
 	if err := os.Rename(staging, release); err != nil {
 		return Result{}, err
 	}
-	previousTarget, _ := filepath.EvalSymlinks(filepath.Join(options.RuntimeRoot, "current"))
-	plan, err := planServices(ctx, options, previousTarget, release)
+	previousTarget, err := filepath.EvalSymlinks(filepath.Join(options.RuntimeRoot, "current"))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return Result{}, err
+		}
+		previousTarget = ""
+	}
+	changes, recovers, err := planServices(ctx, options, previousTarget, release)
 	if err != nil {
 		return Result{}, err
 	}
 	if err := switchCurrent(options.RuntimeRoot, release); err != nil {
 		return Result{}, err
 	}
+	listeners := expectedListeners(options, payload)
 	result := Result{Revision: payload.Revision, NodeCount: len(payload.Nodes), ForwardCount: len(payload.Forwards), RealmInstances: realmInstances}
 	if !options.SkipServiceActions {
-		if err := activateServices(ctx, options, plan, expectedListeners(options, payload)); err != nil {
+		if err := activateServices(ctx, options, changes, listeners); err != nil {
 			// A cancelled apply still needs a bounded opportunity to restore service.
 			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 			defer cancel()
-			rollbackErr := rollback(rollbackCtx, options, previousTarget, plan)
+			rollbackErr := rollback(rollbackCtx, options, previousTarget, changes)
 			return Result{}, errors.Join(fmt.Errorf("activate generated configuration: %w", err), rollbackErr)
 		}
-		result.Reloaded = len(plan) > 0
+		result.Reloaded = len(changes) > 0 || len(recovers) > 0
 	}
 	pruneReleases(releasesRoot, options.KeepReleases, release, previousTarget)
+	if !options.SkipServiceActions && len(recovers) > 0 {
+		if err := recoverServices(ctx, options, recovers, listeners); err != nil {
+			return result, fmt.Errorf("recover unchanged services: %w", err)
+		}
+	}
 	return result, nil
 }
 
