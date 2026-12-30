@@ -254,3 +254,49 @@ func TestNodeValidationRejectsControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateExternalPermitsUnmanagedSettingsWithoutWeakeningManagedRules(t *testing.T) {
+	t.Parallel()
+	extReality := Node{
+		Name: "已发现 · Reality", Protocol: ProtocolReality, ListenPort: 443,
+		Reality: &RealitySpec{
+			UUID: "2f021724-15a1-4e7f-b98a-3e40b7016f26",
+			HandshakeServer: "198.51.100.10", HandshakePort: 443, ServerName: "cdn.cloudflare.com",
+			PrivateKey: "priv", PublicKey: "pub", Fingerprint: "chrome", Transport: "tcp",
+		},
+	}
+	if err := extReality.ValidateExternal(); err != nil {
+		t.Fatalf("ValidateExternal rejected valid unmanaged Reality node: %v", err)
+	}
+	if err := extReality.Validate(); err == nil {
+		t.Fatal("managed Validate unexpectedly accepted external Reality settings")
+	}
+
+	extSnell := Node{
+		Name: "已发现 Snell v4 · 6160", Protocol: ProtocolSnell, ListenPort: 6160,
+		Snell: &SnellSpec{Version: 4, PSK: "shortpsk", ObfsMode: "http"},
+	}
+	if err := extSnell.ValidateExternal(); err != nil {
+		t.Fatalf("ValidateExternal rejected valid unmanaged Snell v4 node: %v", err)
+	}
+	if err := extSnell.Validate(); err == nil {
+		t.Fatal("managed Validate unexpectedly accepted Snell v4 / short PSK")
+	}
+
+	// Control characters and disallowed transport settings remain forbidden for external nodes too.
+	badCtrl := extSnell
+	badCtrl.Snell = &SnellSpec{Version: 4, PSK: "bad\npsk"}
+	if err := badCtrl.ValidateExternal(); err == nil {
+		t.Fatal("ValidateExternal accepted control character in Snell PSK")
+	}
+	badTransport := extReality
+	badTransport.Reality = &RealitySpec{
+		UUID: "2f021724-15a1-4e7f-b98a-3e40b7016f26",
+		HandshakeServer: "198.51.100.10", HandshakePort: 443, ServerName: "cdn.cloudflare.com",
+		PrivateKey: "priv", PublicKey: "pub", Fingerprint: "chrome", Transport: "tcp",
+		TransportSettings: map[string]string{"sni": "tampered"},
+	}
+	if err := badTransport.ValidateExternal(); err == nil {
+		t.Fatal("ValidateExternal accepted disallowed Reality transport setting")
+	}
+}

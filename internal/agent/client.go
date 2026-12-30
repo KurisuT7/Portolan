@@ -693,7 +693,10 @@ func (c *Client) runDiscoveryLoop(ctx context.Context) error {
 func (c *Client) discoverAndReport(ctx context.Context) error {
 	report := discovery.ScanSystem(ctx)
 	if len(report.Warnings) > 0 {
-		slog.Debug("existing node discovery completed with ignored configurations", "warnings", len(report.Warnings))
+		slog.Warn("existing node discovery completed with ignored configurations",
+			"warnings", len(report.Warnings),
+			"summary", summarizeDiscoveryWarnings(report.Warnings, 8),
+		)
 	}
 	ports := make([]uint16, 0, len(report.Items))
 	for _, item := range report.Items {
@@ -722,6 +725,31 @@ func (c *Client) discoverAndReport(ctx context.Context) error {
 		return responseError(response)
 	}
 	return nil
+}
+
+func summarizeDiscoveryWarnings(warnings []string, limit int) string {
+	seen := make(map[string]struct{}, len(warnings))
+	items := make([]string, 0, min(len(warnings), limit))
+	extra := 0
+	for _, warning := range warnings {
+		warning = strings.TrimSpace(warning)
+		if warning == "" {
+			continue
+		}
+		if _, dup := seen[warning]; dup {
+			continue
+		}
+		seen[warning] = struct{}{}
+		if len(items) < limit {
+			items = append(items, warning)
+		} else {
+			extra++
+		}
+	}
+	if extra > 0 {
+		items = append(items, fmt.Sprintf("+%d more", extra))
+	}
+	return strings.Join(items, "; ")
 }
 
 func (c *Client) probeAndReport(ctx context.Context) error {
