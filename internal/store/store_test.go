@@ -435,6 +435,153 @@ func TestDiscoveredNodesStayReadOnlyAndOutOfDesiredState(t *testing.T) {
 	}
 }
 
+func TestStaleDiscoveredNodesPrunedAfterGraceWindowReclaimingPortsAndDetachingForwards(t *testing.T) {
+	t.Parallel()
+	secretVault, _ := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{29}, 32)))
+	database, err := Open(filepath.Join(t.TempDir(), "stale-discovery.db"), secretVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	ctx := context.Background()
+
+	// Target server has NAT mapping covering a single port so reclamation is also verified for firstMappedPort.
+	target, _, err := database.CreateServer(ctx, model.Server{
+		Name: "Target", Address: "203.0.113.50",
+		NATPorts: []model.PortMapping{{Public: 30000, Host: 24443, Count: 2}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingress, _, err := database.CreateServer(ctx, model.Server{Name: "Ingress", Address: "198.51.100.50"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offline, _, err := database.CreateServer(ctx, model.Server{Name: "Offline", Address: "198.51.100.51"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Managed node on port 24444 must never be touched by discovery pruning.
+	if _, err := database.CreateNode(ctx, model.Node{
+		ServerID: target.ID, Name: "Managed SS", Protocol: model.ProtocolShadowsocks, ListenPort: 24444, Enabled: true,
+		SS: &model.SSSpec{Method: "aes-256-gcm", Password: "managed-secret"},
+	}, "aes-256-gcm"); err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	extNode := model.Node{
+		Name: "External SS", Protocol: model.ProtocolShadowsocks, ListenPort: 24443, Enabled: true,
+		Source: "sing-box:/etc/sing-box/config.json",
+		SS:     &model.SSSpec{Method: "aes-256-gcm", Password: "external-secret"},
+	}
+	if res, err := database.upsertDiscoveredNodesAt(ctx, target.ID, []model.Node{extNode}, t0, discoveredStaleAfter); err != nil || res.Created != 1 {
+		t.Fatalf("seed target discovered node = %+v err=%v", res, err)
+	}
+	if res, err := database.upsertDiscoveredNodesAt(ctx, offline.ID, []model.Node{extNode}, t0, discoveredStaleAfter); err != nil || res.Created != 1 {
+		t.Fatalf("seed offline discovered node = %+v err=%v", res, err)
+	}
+
+	nodes, err := database.ListNodes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var targetExtID string
+	for _, item := range nodes {
+		if item.ServerID == target.ID && !item.Managed {
+			targetExtID = item.ID
+		}
+	}
+	if targetExtID == "" {
+		t.Fatal("missing discovered node ID on target server")
+	}
+
+	// Attach a forward targeting the discovered node and insert a traffic_ref for it.
+	fwd, err := database.CreateForward(ctx, model.Forward{
+		IngressServerID: ingress.ID, TargetNodeID: targetExtID, Name: "To external",
+		ListenPort: 25000, Networks: []string{"tcp"}, Engine: model.ForwardSingBox, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO traffic_refs(kind,ref_id,server_id) VALUES(?,?,?)`, TrafficNode, targetExtID, target.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also seed a legacy discovered row with empty last_seen_at to confirm safe backfill on first scan.
+	if _, err := database.db.ExecContext(ctx, `UPDATE nodes SET last_seen_at='' WHERE id=?`, targetExtID); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := database.upsertDiscoveredNodesAt(ctx, target.ID, nil, t0.Add(40*time.Minute), discoveredStaleAfter); err != nil || res.Deleted != 0 {
+		t.Fatalf("legacy empty last_seen_at should be backfilled, not immediately pruned: %+v err=%v", res, err)
+	}
+
+	// Still absent 20 minutes after backfill (inside 30m grace window) -> preserved.
+	if res, err := database.upsertDiscoveredNodesAt(ctx, target.ID, nil, t0.Add(60*time.Minute), discoveredStaleAfter); err != nil || res.Deleted != 0 {
+		t.Fatalf("node inside grace window was pruned prematurely: %+v err=%v", res, err)
+	}
+
+	// Absent 30 minutes after backfill -> pruned cleanly.
+	if res, err := database.upsertDiscoveredNodesAt(ctx, target.ID, nil, t0.Add(70*time.Minute), discoveredStaleAfter); err != nil || res.Deleted != 1 {
+		t.Fatalf("expired discovered node was not pruned: %+v err=%v", res, err)
+	}
+
+	// Traffic ref for the pruned discovered node must be deleted.
+	var refCount int
+	if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic_refs WHERE kind=? AND ref_id=?`, TrafficNode, targetExtID).Scan(&refCount); err != nil || refCount != 0 {
+		t.Fatalf("traffic_refs remaining = %d err=%v, want 0", refCount, err)
+	}
+
+	// Dependent forward has target_node_id cleared while keeping server/host/ports, stays editable,
+	// and still protects target server from DeleteServer.
+	detached, err := database.GetForward(ctx, fwd.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detached.TargetNodeID != "" || detached.TargetServerID != target.ID || detached.TargetHost != "203.0.113.50" || detached.TargetPort != 30000 || detached.TargetServerPort != 24443 {
+		t.Fatalf("unexpected detached forward: %+v", detached)
+	}
+	detached.Name = "To external renamed"
+	if _, err := database.UpdateForward(ctx, detached.ID, detached); err != nil {
+		t.Fatalf("UpdateForward after detaching pruned target_node_id failed: %v", err)
+	}
+	if err := database.DeleteServer(ctx, target.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteServer should still be blocked by detached forward, got %v", err)
+	}
+
+	// Port 24443 is now free for automatic NAT allocation (24444 is held by managed node).
+	createdNodes, _, err := database.CreateNodes(ctx, target.ID, []NodeCreate{{
+		Node: model.Node{
+			Name: "Reclaimed NAT node", Protocol: model.ProtocolShadowsocks, ListenPort: 0,
+			SS: &model.SSSpec{Method: "aes-256-gcm", Password: "new-managed-secret"},
+		},
+		Profile: "aes-256-gcm",
+	}})
+	if err != nil || len(createdNodes) != 1 || createdNodes[0].ListenPort != 24443 {
+		t.Fatalf("reclaimed port was not allocated: nodes=%+v err=%v", createdNodes, err)
+	}
+
+	// Offline server that did not report keeps its discovered node intact.
+	allNodes, err := database.ListNodes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offlineFound := false
+	managedFound := false
+	for _, item := range allNodes {
+		if item.ServerID == offline.ID && !item.Managed && item.ListenPort == 24443 {
+			offlineFound = true
+		}
+		if item.ServerID == target.ID && item.Managed && item.ListenPort == 24444 {
+			managedFound = true
+		}
+	}
+	if !offlineFound || !managedFound {
+		t.Fatalf("offlineFound=%v managedFound=%v nodes=%+v", offlineFound, managedFound, allNodes)
+	}
+}
+
 func TestRotateEnrollmentTokenKeepsServerAndInvalidatesPreviousHint(t *testing.T) {
 	t.Parallel()
 	secretVault, _ := vault.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{17}, 32)))

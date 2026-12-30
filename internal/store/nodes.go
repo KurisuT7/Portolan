@@ -20,6 +20,7 @@ const (
 	legacyExternalPrefix      = "\u6fb6\u682d\u5134 \u8def "
 	legacyRealityPrefix       = legacyExternalPrefix + "REALITY \u8def "
 	legacyExternalNodeProfile = "\u6fb6\u682d\u5134\u947a\u509c\u5063"
+	discoveredStaleAfter      = 30 * time.Minute
 )
 
 type NodeCreate struct {
@@ -320,10 +321,15 @@ type DiscoveredNodeRejection struct {
 type DiscoveredUpsertResult struct {
 	Created  int
 	Updated  int
+	Deleted  int
 	Rejected []DiscoveredNodeRejection
 }
 
 func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, items []model.Node) (DiscoveredUpsertResult, error) {
+	return s.upsertDiscoveredNodesAt(ctx, serverID, items, time.Now().UTC(), discoveredStaleAfter)
+}
+
+func (s *Store) upsertDiscoveredNodesAt(ctx context.Context, serverID string, items []model.Node, now time.Time, staleAfter time.Duration) (DiscoveredUpsertResult, error) {
 	if len(items) > 100 {
 		return DiscoveredUpsertResult{}, fmt.Errorf("%w: too many discovered nodes", ErrInvalidInput)
 	}
@@ -332,7 +338,7 @@ func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, item
 		return DiscoveredUpsertResult{}, err
 	}
 	defer tx.Rollback()
-	now := time.Now().UTC()
+	now = now.UTC()
 	var result DiscoveredUpsertResult
 	for _, item := range items {
 		item.ID = ""
@@ -412,10 +418,125 @@ func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, item
 			result.Updated++
 		}
 	}
+	if staleAfter > 0 {
+		deleted, err := pruneStaleDiscoveredNodesTx(ctx, tx, serverID, now, staleAfter)
+		if err != nil {
+			return DiscoveredUpsertResult{}, err
+		}
+		result.Deleted = deleted
+	}
 	if err := tx.Commit(); err != nil {
 		return DiscoveredUpsertResult{}, err
 	}
 	return result, nil
+}
+
+// pruneStaleDiscoveredNodesTx removes unmanaged nodes on serverID that have not
+// appeared in discovery scans for at least staleAfter, detaching target_node_id
+// on any dependent forward and deleting associated traffic references first.
+// Legacy rows lacking a valid last_seen_at are backfilled to now instead of
+// being removed immediately.
+func pruneStaleDiscoveredNodesTx(ctx context.Context, tx *sql.Tx, serverID string, now time.Time, staleAfter time.Duration) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(last_seen_at,'') FROM nodes WHERE server_id=? AND managed=0`, serverID)
+	if err != nil {
+		return 0, err
+	}
+	var backfillIDs []string
+	var expiredIDs []string
+	cutoff := now.Add(-staleAfter)
+	for rows.Next() {
+		var id, lastSeenRaw string
+		if err := rows.Scan(&id, &lastSeenRaw); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		lastSeen, parseErr := time.Parse(time.RFC3339Nano, lastSeenRaw)
+		if parseErr != nil {
+			backfillIDs = append(backfillIDs, id)
+			continue
+		}
+		if !lastSeen.After(cutoff) {
+			expiredIDs = append(expiredIDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	nowText := now.Format(time.RFC3339Nano)
+	for _, id := range backfillIDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET last_seen_at=? WHERE id=? AND managed=0`, nowText, id); err != nil {
+			return 0, err
+		}
+	}
+	deletedCount := 0
+	for _, id := range expiredIDs {
+		if err := detachTargetNodeFromForwardsTx(ctx, tx, id); err != nil {
+			return 0, err
+		}
+		if err := deleteTraffic(ctx, tx, TrafficNode, id); err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id=? AND managed=0`, id)
+		if err != nil {
+			return 0, err
+		}
+		if changed, _ := res.RowsAffected(); changed == 1 {
+			deletedCount++
+		}
+	}
+	return deletedCount, nil
+}
+
+func detachTargetNodeFromForwardsTx(ctx context.Context, tx *sql.Tx, nodeID string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, spec_json FROM forwards WHERE json_extract(spec_json,'$.target_node_id')=?`, nodeID)
+	if err != nil {
+		return err
+	}
+	type forwardUpdate struct {
+		id   string
+		data []byte
+	}
+	var updates []forwardUpdate
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		var forward model.Forward
+		if err := json.Unmarshal(raw, &forward); err != nil {
+			rows.Close()
+			return err
+		}
+		if forward.TargetNodeID != nodeID {
+			continue
+		}
+		forward.TargetNodeID = ""
+		updated, err := json.Marshal(forward)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		updates = append(updates, forwardUpdate{id: id, data: updated})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, item := range updates {
+		if _, err := tx.ExecContext(ctx, `UPDATE forwards SET spec_json=? WHERE id=?`, item.data, item.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func truncateUTF8(value string, maxBytes int) string {

@@ -147,6 +147,7 @@ func (s *Server) saveAgentDiscoveredNodes(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created":  result.Created,
 		"updated":  result.Updated,
+		"deleted":  result.Deleted,
 		"rejected": len(result.Rejected),
 	})
 }
