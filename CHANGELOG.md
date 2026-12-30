@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-30
+
+### 修复
+
+- 加固 Agent 外部 Snell 版本探测与客户端导出校验：仅在存在未显式声明版本的 Snell 配置时按需探测，并以 `lstat` 校验二进制与上级目录归属（仅接受 root 所有且不可被组/其他用户写入的常规文件，拒绝符号链接）；节点名称、凭据与导出覆盖参数禁止控制字符和换行，防 Surge 配置行注入。
+- 消除 Agent 状态锁在面板 HTTP 请求期间的长时间占用：改为仅在本地发布状态变更与读取期间持有短锁，避免慢请求阻塞长轮询下发与 30 秒流量上报。
+- 修正未变动服务恢复失败时的同步状态与错误提示：新配置已生效但未变动服务恢复失败时不再误报为「已回滚」或显示「已同步」，控制台正确展示失败详情与重试入口。
+- 修复触屏设备上查看延迟图与流量图时抬手即清空选中点的问题：仅在鼠标移出时清除选中，触屏点选后保持展示并在点击图外时收起。
+
 ## [0.4.6] - 2026-12-25
 
 ### 修复
@@ -197,7 +206,9 @@
 - 只有一个管理员账号。
 - 节点只支持使用 systemd 的 x86_64/aarch64 Linux。
 
-[Unreleased]: https://github.com/KurisuT7/Portolan/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/KurisuT7/Portolan/compare/v0.4.7...HEAD
+[0.4.7]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.7
+[0.4.6]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.6
 [0.4.5]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.5
 [0.4.4]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.4
 [0.4.3]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.3
