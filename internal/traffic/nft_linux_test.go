@@ -101,10 +101,31 @@ func TestNFTAccountingCountsLoopbackTraffic(t *testing.T) {
 		t.Fatalf("counted %#v of %#v with epoch %q (was %q)", counted, counters, again, epoch)
 	}
 
-	// Rewriting the rules keeps the named counters.
-	if _, kept, err := accounting.Counters(ctx, "boot", []uint16{port}); err != nil || len(kept) != 1 || kept[0].RX < counted.RX {
-		t.Fatalf("after rewrite = %#v err=%v", kept, err)
+	// Removing port 9 deletes rx_9 and tx_9 atomically while keeping port's counters and table epoch.
+	keptEpoch, kept, err := accounting.Counters(ctx, "boot", []uint16{port})
+	if err != nil || keptEpoch != epoch || len(kept) != 1 || kept[0].RX < counted.RX || kept[0].TX < counted.TX {
+		t.Fatalf("after removing port 9 = %#v epoch=%q (want %q) err=%v", kept, keptEpoch, epoch, err)
 	}
+	tableDump, err := exec.Command(binary, "-a", "list", "table", "inet", Table).CombinedOutput()
+	if err != nil || strings.Contains(string(tableDump), "rx_9") || strings.Contains(string(tableDump), "tx_9") {
+		t.Fatalf("stale counters for removed port 9 remained: err=%v\n%s", err, tableDump)
+	}
+
+	// External chain flush self-heals on the next poll without losing counter values.
+	for _, chain := range []string{"input", "output"} {
+		if output, err := exec.Command(binary, "flush", "chain", "inet", Table, chain).CombinedOutput(); err != nil {
+			t.Fatalf("flush chain %s: %v: %s", chain, err, output)
+		}
+	}
+	healedEpoch, healed, err := accounting.Counters(ctx, "boot", []uint16{port})
+	if err != nil || healedEpoch != epoch || len(healed) != 1 || healed[0].RX < counted.RX {
+		t.Fatalf("after external flush self-heal = %#v epoch=%q err=%v", healed, healedEpoch, err)
+	}
+	healedDump, err := exec.Command(binary, "-a", "list", "table", "inet", Table).CombinedOutput()
+	if err != nil || !strings.Contains(string(healedDump), "tcp dport") || !strings.Contains(string(healedDump), "udp dport") {
+		t.Fatalf("rules were not restored after external flush: err=%v\n%s", err, healedDump)
+	}
+
 	// A recreated table restarts the counters under a new epoch.
 	if output, err := exec.Command(binary, "delete", "table", "inet", Table).CombinedOutput(); err != nil {
 		t.Fatalf("delete table: %v: %s", err, output)
@@ -113,12 +134,25 @@ func TestNFTAccountingCountsLoopbackTraffic(t *testing.T) {
 	if err != nil || recreated == epoch || len(counters) != 1 || counters[0].RX != 0 {
 		t.Fatalf("after recreation = %#v epoch=%q err=%v", counters, recreated, err)
 	}
-	// Without ports the rules are emptied and nothing is counted.
+
+	// Without ports, table inet portolan is deleted completely (including empty hook chains).
 	if _, counters, err := accounting.Counters(ctx, "boot", nil); err != nil || counters != nil {
 		t.Fatalf("without ports = %#v err=%v", counters, err)
 	}
-	output, err := exec.Command(binary, "list", "chain", "inet", Table, "input").CombinedOutput()
-	if err != nil || strings.Contains(string(output), "dport") {
-		t.Fatalf("input chain after removing all ports: %v: %s", err, output)
+	if output, err := exec.Command(binary, "list", "table", "inet", Table).CombinedOutput(); err == nil {
+		t.Fatalf("table inet portolan still exists after removing all ports:\n%s", output)
+	}
+
+	// Simulating an Agent restart: a fresh Accounting instance with zero ports detects
+	// and deletes a pre-existing table inet portolan left by a prior process.
+	if _, _, err := accounting.Counters(ctx, "boot", []uint16{port}); err != nil {
+		t.Fatalf("re-seed table before restart check: %v", err)
+	}
+	freshAfterRestart := &Accounting{}
+	if _, counters, err := freshAfterRestart.Counters(ctx, "boot", nil); err != nil || counters != nil {
+		t.Fatalf("fresh Accounting zero-port cleanup = %#v err=%v", counters, err)
+	}
+	if output, err := exec.Command(binary, "list", "table", "inet", Table).CombinedOutput(); err == nil {
+		t.Fatalf("fresh Accounting did not delete stale table after restart:\n%s", output)
 	}
 }

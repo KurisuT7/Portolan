@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -131,10 +132,24 @@ func fakeNFT(t *testing.T, output string, calls *[]string) *Accounting {
 	if err := os.WriteFile(binary, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	present := output != ""
 	return &Accounting{Binary: binary, Run: func(_ context.Context, stdin, _ string, args ...string) (string, error) {
 		*calls = append(*calls, strings.Join(args, " ")+"|"+stdin)
-		if args[0] == "-a" {
+		switch args[0] {
+		case "-a":
+			if !present {
+				return "Error: No such file or directory", errors.New("exit status 1")
+			}
 			return output, nil
+		case "-f":
+			present = true
+			return "", nil
+		case "delete":
+			if !present {
+				return "Error: No such file or directory", errors.New("exit status 1")
+			}
+			present = false
+			return "", nil
 		}
 		return "", nil
 	}}
@@ -155,28 +170,71 @@ func TestCountersReportBothDirectionsWithTableEpoch(t *testing.T) {
 	if want := []model.PortTraffic{{Port: 443, RX: 98765, TX: 1234567}}; !reflect.DeepEqual(counters, want) {
 		t.Fatalf("counters = %#v", counters)
 	}
-	if len(calls) != 2 || !strings.HasPrefix(calls[0], "-f /dev/stdin|"+Script([]uint16{443, 9000})) || calls[1] != "-a list table inet portolan|" {
+	if len(calls) != 3 ||
+		calls[0] != "-a list table inet portolan|" ||
+		calls[1] != "-f /dev/stdin|"+Script([]uint16{443, 9000}) ||
+		calls[2] != "-a list table inet portolan|" {
 		t.Fatalf("nft calls = %q", calls)
 	}
 }
 
-func TestCountersLeaveHostsWithoutPortsUntouched(t *testing.T) {
+func TestCountersDeleteStaleCountersAndEmptyTable(t *testing.T) {
 	t.Parallel()
 	var calls []string
-	accounting := fakeNFT(t, listing, &calls)
-	if _, counters, err := accounting.Counters(context.Background(), "boot-1", nil); err != nil || counters != nil || len(calls) != 0 {
+	// Table starts absent on a fresh host without Portolan ports.
+	accounting := fakeNFT(t, "", &calls)
+	if _, counters, err := accounting.Counters(context.Background(), "boot-1", nil); err != nil || counters != nil {
 		t.Fatalf("counters=%v err=%v calls=%q", counters, err, calls)
 	}
-	if _, _, err := accounting.Counters(context.Background(), "boot-1", []uint16{443}); err != nil {
-		t.Fatal(err)
+	if len(calls) != 1 || calls[0] != "-a list table inet portolan|" {
+		t.Fatalf("expected single read-only probe when table is absent, got %q", calls)
 	}
-	// Once rules exist, losing the last port empties them instead of leaving stale rules.
+	// Subsequent zero-port poll skips nft completely once table is known absent.
+	calls = nil
+	if _, counters, err := accounting.Counters(context.Background(), "boot-1", nil); err != nil || counters != nil || len(calls) != 0 {
+		t.Fatalf("expected zero nft calls after table known absent: counters=%v err=%v calls=%q", counters, err, calls)
+	}
+
+	// Simulate an existing table with rx_443, tx_443, and stale rx_9000 when polling only port 443.
+	calls = nil
+	accounting = fakeNFT(t, listing, &calls)
+	if _, counters, err := accounting.Counters(context.Background(), "boot-1", []uint16{443}); err != nil || len(counters) != 1 {
+		t.Fatalf("counters=%v err=%v", counters, err)
+	}
+	if len(calls) != 3 || !strings.Contains(calls[1], "delete counter inet portolan rx_9000\n") || strings.Contains(calls[1], "delete counter inet portolan rx_443") {
+		t.Fatalf("stale counter was not deleted atomically: %q", calls)
+	}
+
+	// Removing the last port deletes table inet portolan instead of leaving empty chains behind.
 	calls = nil
 	if _, counters, err := accounting.Counters(context.Background(), "boot-1", nil); err != nil || counters != nil {
 		t.Fatalf("counters=%v err=%v", counters, err)
 	}
-	if len(calls) != 1 || !strings.Contains(calls[0], "flush chain inet portolan input") || strings.Contains(calls[0], "add rule") {
-		t.Fatalf("nft calls = %q", calls)
+	if len(calls) != 1 || calls[0] != "delete table inet portolan|" {
+		t.Fatalf("nft calls on zero ports = %q, want delete table", calls)
+	}
+	calls = nil
+	if _, counters, err := accounting.Counters(context.Background(), "boot-1", nil); err != nil || counters != nil || len(calls) != 0 {
+		t.Fatalf("expected no nft calls after table deletion, got %q", calls)
+	}
+}
+
+func TestCountersRestartWithZeroPortsDeletesPreExistingTable(t *testing.T) {
+	t.Parallel()
+	var calls []string
+	// Fresh Accounting instance (tableUnknown) when table already exists in kernel.
+	restarted := fakeNFT(t, listing, &calls)
+	if _, counters, err := restarted.Counters(context.Background(), "boot-1", nil); err != nil || counters != nil {
+		t.Fatalf("counters=%v err=%v", counters, err)
+	}
+	if len(calls) != 2 || calls[0] != "-a list table inet portolan|" || calls[1] != "delete table inet portolan|" {
+		t.Fatalf("restart zero-port cleanup calls = %q", calls)
+	}
+
+	// Zero ports with missing nft binary returns nil without error.
+	noNFT := &Accounting{Binary: filepath.Join(t.TempDir(), "missing-nft")}
+	if epoch, counters, err := noNFT.Counters(context.Background(), "boot-1", nil); err != nil || epoch != "" || counters != nil {
+		t.Fatalf("missing nft on zero ports = (%q, %v, %v)", epoch, counters, err)
 	}
 }
 
