@@ -31,6 +31,14 @@ var (
 	counterBody = regexp.MustCompile(`\bpackets\s+\d+\s+bytes\s+(\d+)`)
 )
 
+type tableState uint8
+
+const (
+	tableUnknown tableState = iota
+	tablePresent
+	tableAbsent
+)
+
 // Accounting keeps one received and one sent counter per port. Counters are
 // named objects, so rewriting the rules keeps their values; they restart from
 // zero only when the table is recreated, which changes the reported epoch.
@@ -41,8 +49,10 @@ type Accounting struct {
 	Run func(ctx context.Context, stdin, name string, args ...string) (string, error)
 
 	mu sync.Mutex
-	// active records that this process installed rules that are still in place.
-	active bool
+	// state tracks whether table inet portolan is known to exist in the kernel.
+	// It starts as tableUnknown on every Agent process start so restart cleanup
+	// inspects live kernel state.
+	state tableState
 }
 
 // Counters makes the table count exactly the given ports and returns their
@@ -55,8 +65,36 @@ func (a *Accounting) Counters(ctx context.Context, bootID string, ports []uint16
 	slices.Sort(ports)
 	ports = slices.Compact(ports)
 	ports = slices.DeleteFunc(ports, func(port uint16) bool { return port == 0 })
-	if len(ports) == 0 && !a.active {
-		// A host without Portolan ports is left untouched.
+	if len(ports) == 0 {
+		if a.state == tableAbsent {
+			return "", nil, nil
+		}
+		binary, err := a.binary()
+		if err != nil {
+			if errors.Is(err, ErrNFTMissing) {
+				// A host without nft or Portolan ports is left untouched.
+				return "", nil, nil
+			}
+			return "", nil, err
+		}
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if a.state == tableUnknown {
+			output, err := a.run(ctx, "", binary, "-a", "list", "table", "inet", Table)
+			if err != nil {
+				if isTableMissing(output, err) {
+					a.state = tableAbsent
+					return "", nil, nil
+				}
+				return "", nil, fmt.Errorf("read nftables counters: %w: %s", err, strings.TrimSpace(output))
+			}
+		}
+		if output, err := a.run(ctx, "", binary, "delete", "table", "inet", Table); err != nil {
+			if !isTableMissing(output, err) {
+				return "", nil, fmt.Errorf("delete nftables table: %w: %s", err, strings.TrimSpace(output))
+			}
+		}
+		a.state = tableAbsent
 		return "", nil, nil
 	}
 	binary, err := a.binary()
@@ -65,13 +103,17 @@ func (a *Accounting) Counters(ctx context.Context, bootID string, ports []uint16
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if output, err := a.run(ctx, Script(ports), binary, "-f", "/dev/stdin"); err != nil {
+	var stale []string
+	if listOutput, listErr := a.run(ctx, "", binary, "-a", "list", "table", "inet", Table); listErr == nil {
+		_, existing := parseTable(listOutput)
+		stale = staleCounterNames(existing, ports)
+	} else if !isTableMissing(listOutput, listErr) {
+		return "", nil, fmt.Errorf("read nftables counters: %w: %s", listErr, strings.TrimSpace(listOutput))
+	}
+	if output, err := a.run(ctx, reconcileScript(ports, stale), binary, "-f", "/dev/stdin"); err != nil {
 		return "", nil, fmt.Errorf("apply nftables counters: %w: %s", err, strings.TrimSpace(output))
 	}
-	a.active = len(ports) > 0
-	if len(ports) == 0 {
-		return "", nil, nil
-	}
+	a.state = tablePresent
 	output, err := a.run(ctx, "", binary, "-a", "list", "table", "inet", Table)
 	if err != nil {
 		return "", nil, fmt.Errorf("read nftables counters: %w: %s", err, strings.TrimSpace(output))
@@ -92,6 +134,10 @@ func (a *Accounting) Counters(ctx context.Context, bootID string, ports []uint16
 // add any missing counters and replace the rules. nft applies a script as one
 // transaction.
 func Script(ports []uint16) string {
+	return reconcileScript(ports, nil)
+}
+
+func reconcileScript(ports []uint16, staleCounters []string) string {
 	var script strings.Builder
 	fmt.Fprintf(&script, "add table inet %s\n", Table)
 	for _, hook := range []string{"input", "output"} {
@@ -102,16 +148,45 @@ func Script(ports []uint16) string {
 		fmt.Fprintf(&script, "add counter inet %s %s\n", Table, counterName("tx", port))
 	}
 	fmt.Fprintf(&script, "flush chain inet %s input\nflush chain inet %s output\n", Table, Table)
-	if len(ports) == 0 {
-		return script.String()
+	if len(ports) > 0 {
+		received := counterMap("rx", ports)
+		sent := counterMap("tx", ports)
+		for _, protocol := range []string{"tcp", "udp"} {
+			fmt.Fprintf(&script, "add rule inet %s input counter name %s dport map { %s }\n", Table, protocol, received)
+			fmt.Fprintf(&script, "add rule inet %s output counter name %s sport map { %s }\n", Table, protocol, sent)
+		}
 	}
-	received := counterMap("rx", ports)
-	sent := counterMap("tx", ports)
-	for _, protocol := range []string{"tcp", "udp"} {
-		fmt.Fprintf(&script, "add rule inet %s input counter name %s dport map { %s }\n", Table, protocol, received)
-		fmt.Fprintf(&script, "add rule inet %s output counter name %s sport map { %s }\n", Table, protocol, sent)
+	for _, name := range staleCounters {
+		fmt.Fprintf(&script, "delete counter inet %s %s\n", Table, name)
 	}
 	return script.String()
+}
+
+func staleCounterNames(existing map[string]uint64, ports []uint16) []string {
+	if len(existing) == 0 {
+		return nil
+	}
+	desired := make(map[string]struct{}, len(ports)*2)
+	for _, port := range ports {
+		desired[counterName("rx", port)] = struct{}{}
+		desired[counterName("tx", port)] = struct{}{}
+	}
+	var stale []string
+	for name := range existing {
+		if _, keep := desired[name]; !keep {
+			stale = append(stale, name)
+		}
+	}
+	slices.Sort(stale)
+	return stale
+}
+
+func isTableMissing(output string, err error) bool {
+	if err == nil {
+		return false
+	}
+	combined := strings.ToLower(output + "\n" + err.Error())
+	return strings.Contains(combined, "no such file or directory") || strings.Contains(combined, "does not exist")
 }
 
 func counterName(direction string, port uint16) string {
