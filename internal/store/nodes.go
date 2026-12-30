@@ -351,7 +351,7 @@ func (s *Store) UpsertDiscoveredNodes(ctx context.Context, serverID string, item
 			})
 			continue
 		}
-		if err := item.Validate(); err != nil {
+		if err := item.ValidateExternal(); err != nil {
 			result.Rejected = append(result.Rejected, DiscoveredNodeRejection{
 				ListenPort: item.ListenPort,
 				Source:     item.Source,

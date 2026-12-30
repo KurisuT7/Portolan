@@ -333,3 +333,42 @@ func TestExportClientGuardsSurgeLinesAgainstInjection(t *testing.T) {
 		}
 	})
 }
+
+func TestExportClientSupportsExternalRealityWithoutShortIDAndSnellV4(t *testing.T) {
+	t.Parallel()
+	privateKey, publicKey, err := RealityKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	externalReality := model.Node{
+		ID: "ext_reality", Name: "已发现 · Reality", Protocol: model.ProtocolReality, ListenPort: 443, Managed: false,
+		Reality: &model.RealitySpec{
+			UUID: "6d1f0d6e-2f1c-4c55-9b5f-6a0c1e7b8f10",
+			HandshakeServer: "198.51.100.10", HandshakePort: 443, ServerName: "cdn.cloudflare.com",
+			PrivateKey: privateKey, PublicKey: publicKey, ShortIDs: nil, Fingerprint: "chrome", Transport: "tcp",
+		},
+	}
+	export, err := ExportClient(externalReality, PublishedEndpoint{Address: "203.0.113.9", Port: 443, Name: "Ext Reality"})
+	if err != nil {
+		t.Fatalf("ExportClient external Reality failed: %v", err)
+	}
+	parsed, err := url.Parse(export.URI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Query().Has("sid") || parsed.Query().Get("sni") != "cdn.cloudflare.com" {
+		t.Fatalf("unexpected external Reality URI: %s", export.URI)
+	}
+
+	externalSnellV4 := model.Node{
+		ID: "ext_snell", Name: "已发现 Snell v4 · 6160", Protocol: model.ProtocolSnell, ListenPort: 6160, Managed: false,
+		Snell: &model.SnellSpec{Version: 4, PSK: "shortpsk10", ObfsMode: "http"},
+	}
+	snellExport, err := ExportClient(externalSnellV4, PublishedEndpoint{Address: "203.0.113.9", Port: 6160, Name: "Ext Snell"})
+	if err != nil {
+		t.Fatalf("ExportClient external Snell v4 failed: %v", err)
+	}
+	if snellExport.SurgeLine != "Ext Snell = snell, 203.0.113.9, 6160, psk=shortpsk10, version=4, obfs=http" {
+		t.Fatalf("unexpected external Snell v4 Surge line: %q", snellExport.SurgeLine)
+	}
+}

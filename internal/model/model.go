@@ -416,6 +416,17 @@ type Forward struct {
 }
 
 func (n Node) Validate() error {
+	return n.validate(false)
+}
+
+// ValidateExternal validates a read-only externally discovered node without
+// imposing Portolan's managed authoring restrictions (such as matching Reality
+// SNI/handshake, non-Cloudflare targets, non-empty short IDs, or 12-byte Snell PSKs).
+func (n Node) ValidateExternal() error {
+	return n.validate(true)
+}
+
+func (n Node) validate(external bool) error {
 	if name := strings.TrimSpace(n.Name); name == "" || len(name) > 96 {
 		return errors.New("node name must contain 1 to 96 characters")
 	}
@@ -438,6 +449,9 @@ func (n Node) Validate() error {
 		if n.Reality == nil || n.SS != nil || n.Snell != nil {
 			return errors.New("reality node must contain only reality settings")
 		}
+		if external {
+			return n.Reality.ValidateExternal()
+		}
 		return n.Reality.Validate()
 	case ProtocolShadowsocks:
 		if n.SS == nil || n.Reality != nil || n.Snell != nil {
@@ -448,6 +462,9 @@ func (n Node) Validate() error {
 		if n.Snell == nil || n.Reality != nil || n.SS != nil {
 			return errors.New("snell node must contain only snell settings")
 		}
+		if external {
+			return n.Snell.ValidateExternal()
+		}
 		return n.Snell.Validate()
 	default:
 		return fmt.Errorf("unsupported protocol %q", n.Protocol)
@@ -455,30 +472,45 @@ func (n Node) Validate() error {
 }
 
 func (r RealitySpec) Validate() error {
+	return r.validate(false)
+}
+
+func (r RealitySpec) ValidateExternal() error {
+	return r.validate(true)
+}
+
+func (r RealitySpec) validate(external bool) error {
 	if strings.TrimSpace(r.UUID) == "" || strings.TrimSpace(r.PrivateKey) == "" || strings.TrimSpace(r.PublicKey) == "" {
 		return errors.New("reality UUID and key pair are required")
 	}
 	if ContainsControl(r.UUID) || ContainsControl(r.PrivateKey) || ContainsControl(r.PublicKey) ||
+		ContainsControl(r.HandshakeServer) || ContainsControl(r.ServerName) ||
 		ContainsControl(r.Fingerprint) || ContainsControl(r.MaxTimeDifference) {
 		return errors.New("reality settings must not contain control characters")
 	}
 	if r.Flow != "" && r.Flow != "xtls-rprx-vision" {
 		return fmt.Errorf("unsupported reality flow %q", r.Flow)
 	}
-	if !validDomain(r.HandshakeServer) || !validDomain(r.ServerName) {
-		return errors.New("reality handshake server and server name must be valid domain names, not IP addresses")
-	}
-	if !strings.EqualFold(strings.TrimSuffix(r.HandshakeServer, "."), strings.TrimSuffix(r.ServerName, ".")) {
-		return errors.New("reality handshake server and client SNI must match")
-	}
-	serverName := strings.ToLower(strings.TrimSuffix(r.ServerName, "."))
-	if serverName == "cloudflare.com" || strings.HasSuffix(serverName, ".cloudflare.com") {
-		return errors.New("Cloudflare is not accepted as a default Reality target; choose a TLS 1.3 and H2 site validated from the deployment server")
+	if external {
+		if !ValidHost(r.HandshakeServer) || !ValidHost(r.ServerName) {
+			return errors.New("reality handshake server and server name must be valid hosts")
+		}
+	} else {
+		if !validDomain(r.HandshakeServer) || !validDomain(r.ServerName) {
+			return errors.New("reality handshake server and server name must be valid domain names, not IP addresses")
+		}
+		if !strings.EqualFold(strings.TrimSuffix(r.HandshakeServer, "."), strings.TrimSuffix(r.ServerName, ".")) {
+			return errors.New("reality handshake server and client SNI must match")
+		}
+		serverName := strings.ToLower(strings.TrimSuffix(r.ServerName, "."))
+		if serverName == "cloudflare.com" || strings.HasSuffix(serverName, ".cloudflare.com") {
+			return errors.New("Cloudflare is not accepted as a default Reality target; choose a TLS 1.3 and H2 site validated from the deployment server")
+		}
 	}
 	if r.HandshakePort == 0 {
 		return errors.New("reality handshake port is required")
 	}
-	if len(r.ShortIDs) == 0 {
+	if !external && len(r.ShortIDs) == 0 {
 		return errors.New("at least one reality short ID is required")
 	}
 	for _, id := range r.ShortIDs {
@@ -534,17 +566,34 @@ func (s SSSpec) Validate() error {
 }
 
 func (s SnellSpec) Validate() error {
-	if s.Version != 5 && s.Version != 6 {
-		return errors.New("snell version must be 5 or 6")
-	}
-	if len(s.PSK) < 12 || len(s.PSK) > 255 {
-		return errors.New("snell PSK must be 12 to 255 bytes")
+	return s.validate(false)
+}
+
+func (s SnellSpec) ValidateExternal() error {
+	return s.validate(true)
+}
+
+func (s SnellSpec) validate(external bool) error {
+	if external {
+		if s.Version != 4 && s.Version != 5 && s.Version != 6 {
+			return errors.New("snell version must be 4, 5 or 6")
+		}
+		if strings.TrimSpace(s.PSK) == "" || len(s.PSK) > 255 {
+			return errors.New("snell PSK must be 1 to 255 bytes")
+		}
+	} else {
+		if s.Version != 5 && s.Version != 6 {
+			return errors.New("snell version must be 5 or 6")
+		}
+		if len(s.PSK) < 12 || len(s.PSK) > 255 {
+			return errors.New("snell PSK must be 12 to 255 bytes")
+		}
 	}
 	if ContainsControl(s.PSK) {
 		return errors.New("snell PSK must not contain control characters")
 	}
-	if s.Version == 5 && !slices.Contains([]string{"", "none", "http"}, s.ObfsMode) {
-		return fmt.Errorf("unsupported snell v5 obfs mode %q", s.ObfsMode)
+	if (s.Version == 4 || s.Version == 5) && !slices.Contains([]string{"", "none", "http"}, s.ObfsMode) {
+		return fmt.Errorf("unsupported snell v%d obfs mode %q", s.Version, s.ObfsMode)
 	}
 	if s.Version == 6 {
 		if !slices.Contains([]string{"", "default", "unshaped", "unsafe-raw"}, s.Mode) {

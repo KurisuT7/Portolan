@@ -26,8 +26,14 @@ type ClientExport struct {
 }
 
 func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, error) {
-	if err := node.Validate(); err != nil {
-		return ClientExport{}, err
+	var validateErr error
+	if node.Managed {
+		validateErr = node.Validate()
+	} else {
+		validateErr = node.ValidateExternal()
+	}
+	if validateErr != nil {
+		return ClientExport{}, validateErr
 	}
 	endpoint.Address = model.NormalizeHost(endpoint.Address)
 	if !model.ValidHost(endpoint.Address) {
@@ -50,8 +56,10 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 			"sni":        {node.Reality.ServerName},
 			"fp":         {node.Reality.Fingerprint},
 			"pbk":        {node.Reality.PublicKey},
-			"sid":        {node.Reality.ShortIDs[0]},
 			"type":       {transport},
+		}
+		if len(node.Reality.ShortIDs) > 0 {
+			query.Set("sid", node.Reality.ShortIDs[0])
 		}
 		if node.Reality.Flow != "" {
 			query.Set("flow", node.Reality.Flow)
@@ -88,7 +96,7 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 		}, nil
 	case model.ProtocolSnell:
 		details := map[string]any{"protocol": "snell", "version": node.Snell.Version}
-		if node.Snell.Version == 5 && node.Snell.ObfsMode == "http" {
+		if (node.Snell.Version == 4 || node.Snell.Version == 5) && node.Snell.ObfsMode == "http" {
 			details["obfs"] = "http"
 		}
 		if node.Snell.Version == 6 && node.Snell.Mode != "" && node.Snell.Mode != "default" {
@@ -138,7 +146,7 @@ func surgeSnellLine(node model.Node, endpoint PublishedEndpoint) string {
 		return ""
 	}
 	line := fmt.Sprintf("%s = snell, %s, %d, psk=%s, version=%d", endpoint.Name, endpoint.Address, endpoint.Port, node.Snell.PSK, node.Snell.Version)
-	if node.Snell.Version == 5 && node.Snell.ObfsMode == "http" {
+	if (node.Snell.Version == 4 || node.Snell.Version == 5) && node.Snell.ObfsMode == "http" {
 		line += ", obfs=http"
 	}
 	if node.Snell.Version == 6 && node.Snell.Mode != "" && node.Snell.Mode != "default" {

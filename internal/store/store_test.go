@@ -377,7 +377,7 @@ func TestDiscoveredNodesStayReadOnlyAndOutOfDesiredState(t *testing.T) {
 	}
 	badSpec := model.Node{
 		Name: "bad snell", Protocol: model.ProtocolSnell, ListenPort: 24446, Enabled: true,
-		Source: "snell:/etc/snell/snell.conf", Snell: &model.SnellSpec{Version: 5, PSK: "short"},
+		Source: "snell:/etc/snell/snell.conf", Snell: &model.SnellSpec{Version: 99, PSK: "short"},
 	}
 	res, err = database.UpsertDiscoveredNodes(ctx, server.ID, []model.Node{badSource, validNew, badSpec})
 	if err != nil || res.Created != 1 || res.Updated != 0 || len(res.Rejected) != 2 {
@@ -390,6 +390,45 @@ func TestDiscoveredNodesStayReadOnlyAndOutOfDesiredState(t *testing.T) {
 	if err != nil || len(items) != 2 {
 		t.Fatalf("valid node from mixed batch not persisted: %#v err=%v", items, err)
 	}
+
+	// External-only rules (Cloudflare SNI, IP handshake, empty short_id, Snell v4, short PSK)
+	// are accepted for discovered nodes and block managed allocations on those ports, while
+	// managed authoring continues enforcing strict Node.Validate().
+	extReality := model.Node{
+		Name: "已发现 · Reality", Protocol: model.ProtocolReality, ListenPort: 24450, Enabled: true,
+		Source: "sing-box:/etc/sing-box/config.json",
+		Reality: &model.RealitySpec{
+			UUID: "2f021724-15a1-4e7f-b98a-3e40b7016f26",
+			HandshakeServer: "198.51.100.10", HandshakePort: 443, ServerName: "cdn.cloudflare.com",
+			PrivateKey: "priv", PublicKey: "pub", Fingerprint: "chrome", Transport: "tcp",
+		},
+	}
+	extSnell := model.Node{
+		Name: "已发现 Snell v4 · 24451", Protocol: model.ProtocolSnell, ListenPort: 24451, Enabled: true,
+		Source: "snell:/etc/snell/snell-server.conf",
+		Snell:  &model.SnellSpec{Version: 4, PSK: "shortpsk10", ObfsMode: "http"},
+	}
+	res, err = database.UpsertDiscoveredNodes(ctx, server.ID, []model.Node{extReality, extSnell})
+	if err != nil || res.Created != 2 || len(res.Rejected) != 0 {
+		t.Fatalf("external nodes rejected unexpectedly: %+v err=%v", res, err)
+	}
+	// Managed node creation on the discovered port must be blocked as occupied.
+	if _, _, err := database.CreateNodes(ctx, server.ID, []NodeCreate{{
+		Node: model.Node{Name: "collide", Protocol: model.ProtocolShadowsocks, ListenPort: 24450,
+			SS: &model.SSSpec{Method: "aes-256-gcm", Password: "secret-password"}},
+		Profile: "aes-256-gcm",
+	}}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("managed node on external port returned %v, want ErrConflict", err)
+	}
+	// Managed node creation must still reject Snell v4 / short PSK.
+	if _, _, err := database.CreateNodes(ctx, server.ID, []NodeCreate{{
+		Node: model.Node{Name: "managed snell v4", Protocol: model.ProtocolSnell, ListenPort: 24452,
+			Snell: &model.SnellSpec{Version: 4, PSK: "shortpsk10"}},
+		Profile: "Snell v4",
+	}}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("managed Snell v4 node returned %v, want ErrInvalidInput", err)
+	}
+
 	tooMany := make([]model.Node, 101)
 	if _, err := database.UpsertDiscoveredNodes(ctx, server.ID, tooMany); err == nil {
 		t.Fatal("expected error for >100 discovered nodes")

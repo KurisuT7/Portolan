@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KurisuT7/Portolan/internal/model"
 )
@@ -28,7 +29,7 @@ const (
 )
 
 var (
-	versionPattern    = regexp.MustCompile(`(?i)\bv([56])(?:\.|\b)`)
+	versionPattern    = regexp.MustCompile(`(?i)\bv([456])(?:\.|\b)`)
 	verifySnellBinary = trustedSnellBinary
 )
 
@@ -44,6 +45,25 @@ type Report struct {
 }
 
 func ScanSystem(ctx context.Context) Report {
+	binaries := []string{
+		"/usr/local/bin/snell-server",
+		"/usr/bin/snell-server",
+		"/usr/local/snell/snell-server",
+		"/opt/snell/snell-server",
+	}
+	if pathBinary, err := exec.LookPath("snell-server"); err == nil {
+		clean := filepath.Clean(pathBinary)
+		found := false
+		for _, candidate := range binaries {
+			if candidate == clean {
+				found = true
+				break
+			}
+		}
+		if !found {
+			binaries = append(binaries, clean)
+		}
+	}
 	return Scan(ctx, Options{
 		Paths: []string{
 			"/etc/sing-box/config.json",
@@ -56,12 +76,7 @@ func ScanSystem(ctx context.Context) Report {
 			"/etc/snell/snell.conf",
 			"/etc/snell-server.conf",
 		},
-		SnellBinaries: []string{
-			"/usr/local/bin/snell-server",
-			"/usr/bin/snell-server",
-			"/usr/local/snell/snell-server",
-			"/opt/snell/snell-server",
-		},
+		SnellBinaries: binaries,
 	})
 }
 
@@ -88,11 +103,13 @@ func Scan(ctx context.Context, options Options) Report {
 			continue
 		}
 		var nodes []model.Node
+		var warnings []string
 		if strings.HasSuffix(strings.ToLower(path), ".json") {
-			nodes, err = parseSingBox(path, data)
+			nodes, warnings, err = parseSingBox(path, data)
 		} else {
 			nodes, err = parseSnell(path, data, detectVersion)
 		}
+		report.Warnings = append(report.Warnings, warnings...)
 		if err != nil {
 			report.Warnings = append(report.Warnings, fmt.Sprintf("%s: %v", path, err))
 			continue
@@ -102,7 +119,7 @@ func Scan(ctx context.Context, options Options) Report {
 			if _, exists := seen[key]; exists {
 				continue
 			}
-			if err := node.Validate(); err != nil {
+			if err := node.ValidateExternal(); err != nil {
 				report.Warnings = append(report.Warnings, fmt.Sprintf("%s port %d: %v", path, node.ListenPort, err))
 				continue
 			}
@@ -116,24 +133,41 @@ func Scan(ctx context.Context, options Options) Report {
 	return report
 }
 
+type stringList []string
+
+func (s *stringList) UnmarshalJSON(data []byte) error {
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		*s = stringList{single}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	*s = stringList(list)
+	return nil
+}
+
 type singBoxConfig struct {
-	Inbounds  []singBoxInbound `json:"inbounds"`
+	Inbounds  []json.RawMessage `json:"inbounds"`
 	Outbounds []struct {
 		Tag string `json:"tag"`
 	} `json:"outbounds"`
 }
 
 type singBoxInbound struct {
-	Type       string `json:"type"`
-	Tag        string `json:"tag"`
-	ListenPort uint16 `json:"listen_port"`
-	Method     string `json:"method"`
-	Password   string `json:"password"`
-	Version    int    `json:"version"`
-	PSK        string `json:"psk"`
-	ObfsMode   string `json:"obfs_mode"`
-	Mode       string `json:"mode"`
-	Users      []struct {
+	Type        string     `json:"type"`
+	Tag         string     `json:"tag"`
+	ListenPort  uint16     `json:"listen_port"`
+	ListenPorts stringList `json:"listen_ports"`
+	Method      string     `json:"method"`
+	Password    string     `json:"password"`
+	Version     int        `json:"version"`
+	PSK         string     `json:"psk"`
+	ObfsMode    string     `json:"obfs_mode"`
+	Mode        string     `json:"mode"`
+	Users       []struct {
 		Name     string `json:"name"`
 		UUID     string `json:"uuid"`
 		Flow     string `json:"flow"`
@@ -148,10 +182,10 @@ type singBoxInbound struct {
 				Server     string `json:"server"`
 				ServerPort uint16 `json:"server_port"`
 			} `json:"handshake"`
-			PrivateKey        string   `json:"private_key"`
-			PublicKey         string   `json:"public_key"`
-			ShortIDs          []string `json:"short_id"`
-			MaxTimeDifference string   `json:"max_time_difference"`
+			PrivateKey        string     `json:"private_key"`
+			PublicKey         string     `json:"public_key"`
+			ShortIDs          stringList `json:"short_id"`
+			MaxTimeDifference string     `json:"max_time_difference"`
 		} `json:"reality"`
 	} `json:"tls"`
 	Transport *struct {
@@ -165,10 +199,10 @@ type singBoxInbound struct {
 	} `json:"transport"`
 }
 
-func parseSingBox(path string, data []byte) ([]model.Node, error) {
+func parseSingBox(path string, data []byte) ([]model.Node, []string, error) {
 	var config singBoxConfig
 	if err := json.Unmarshal(stripJSONComments(data), &config); err != nil {
-		return nil, fmt.Errorf("invalid sing-box JSON: %w", err)
+		return nil, nil, fmt.Errorf("invalid sing-box JSON: %w", err)
 	}
 	publicKey := ""
 	for _, outbound := range config.Outbounds {
@@ -178,16 +212,37 @@ func parseSingBox(path string, data []byte) ([]model.Node, error) {
 		}
 	}
 	nodes := make([]model.Node, 0, len(config.Inbounds))
-	for index, inbound := range config.Inbounds {
-		if inbound.ListenPort == 0 {
+	var warnings []string
+	for index, rawInbound := range config.Inbounds {
+		var header struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(rawInbound, &header); err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s inbound[%d]: %v", path, index, err))
 			continue
 		}
-		base := model.Node{
-			Name:       discoveredName(inbound.Tag, path, inbound.Type, index),
-			ListenPort: inbound.ListenPort,
-			Enabled:    true,
-			Managed:    false,
-			Source:     "sing-box:" + filepath.Clean(path),
+		switch header.Type {
+		case "vless", "shadowsocks", "snell":
+		default:
+			continue
+		}
+		var inbound singBoxInbound
+		if err := json.Unmarshal(rawInbound, &inbound); err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s inbound[%d] (%s): %v", path, index, header.Type, err))
+			continue
+		}
+		ports, portWarnings := expandInboundPorts(inbound.ListenPort, inbound.ListenPorts, maxNodes)
+		for _, warning := range portWarnings {
+			warnings = append(warnings, fmt.Sprintf("%s inbound[%d]: %s", path, index, warning))
+		}
+		if len(ports) == 0 {
+			continue
+		}
+		template := model.Node{
+			Name:    discoveredName(inbound.Tag, path, inbound.Type, index),
+			Enabled: true,
+			Managed: false,
+			Source:  "sing-box:" + filepath.Clean(path),
 		}
 		switch inbound.Type {
 		case "vless":
@@ -205,12 +260,12 @@ func parseSingBox(path string, data []byte) ([]model.Node, error) {
 			}
 			serverName := firstNonEmpty(inbound.TLS.ServerName, reality.Handshake.Server)
 			transport, settings := transportSettings(inbound.Transport)
-			base.Protocol = model.ProtocolReality
-			base.Reality = &model.RealitySpec{
+			template.Protocol = model.ProtocolReality
+			template.Reality = &model.RealitySpec{
 				UUID: inbound.Users[0].UUID, Flow: inbound.Users[0].Flow,
 				HandshakeServer: reality.Handshake.Server, HandshakePort: handshakePort,
 				ServerName: serverName, PrivateKey: reality.PrivateKey, PublicKey: key,
-				ShortIDs: reality.ShortIDs, Fingerprint: "chrome", Transport: transport,
+				ShortIDs: []string(reality.ShortIDs), Fingerprint: "chrome", Transport: transport,
 				TransportSettings: settings, MaxTimeDifference: reality.MaxTimeDifference,
 			}
 		case "shadowsocks":
@@ -222,23 +277,88 @@ func parseSingBox(path string, data []byte) ([]model.Node, error) {
 					password = inbound.Users[0].Password
 				}
 				if inbound.Users[0].Name != "" {
-					base.Name = trimName(base.Name + " · " + inbound.Users[0].Name)
+					template.Name = trimName(template.Name + " · " + inbound.Users[0].Name)
 				}
 			}
-			base.Protocol = model.ProtocolShadowsocks
-			base.SS = &model.SSSpec{Method: inbound.Method, Password: password, AllowInsecure: inbound.Method == "none"}
+			template.Protocol = model.ProtocolShadowsocks
+			template.SS = &model.SSSpec{Method: inbound.Method, Password: password, AllowInsecure: inbound.Method == "none"}
 		case "snell":
-			base.Protocol = model.ProtocolSnell
-			base.Snell = &model.SnellSpec{
+			template.Protocol = model.ProtocolSnell
+			template.Snell = &model.SnellSpec{
 				Version: inbound.Version, PSK: inbound.PSK, ObfsMode: inbound.ObfsMode,
 				Mode: inbound.Mode, AllowInsecure: inbound.Mode == "unsafe-raw",
 			}
-		default:
+		}
+		for _, port := range ports {
+			node := template
+			node.ListenPort = port
+			if len(ports) > 1 {
+				node.Name = trimName(fmt.Sprintf("%s · %d", template.Name, port))
+			}
+			nodes = append(nodes, node)
+			if len(nodes) >= maxNodes {
+				break
+			}
+		}
+		if len(nodes) >= maxNodes {
+			break
+		}
+	}
+	return nodes, warnings, nil
+}
+
+func expandInboundPorts(listenPort uint16, listenPorts []string, limit int) ([]uint16, []string) {
+	seen := map[uint16]struct{}{}
+	var ports []uint16
+	var warnings []string
+	add := func(port uint16) bool {
+		if port == 0 {
+			return true
+		}
+		if _, exists := seen[port]; exists {
+			return true
+		}
+		if limit > 0 && len(ports) >= limit {
+			return false
+		}
+		seen[port] = struct{}{}
+		ports = append(ports, port)
+		return true
+	}
+	if listenPort > 0 {
+		add(listenPort)
+	}
+	for _, entry := range listenPorts {
+		spec := strings.TrimSpace(entry)
+		if spec == "" {
 			continue
 		}
-		nodes = append(nodes, base)
+		if startRaw, endRaw, isRange := strings.Cut(spec, ":"); isRange {
+			start, startErr := strconv.ParseUint(strings.TrimSpace(startRaw), 10, 16)
+			end, endErr := strconv.ParseUint(strings.TrimSpace(endRaw), 10, 16)
+			if startErr != nil || endErr != nil || start == 0 || end == 0 || start > end {
+				warnings = append(warnings, fmt.Sprintf("invalid listen_ports range %q", spec))
+				continue
+			}
+			for port := start; port <= end; port++ {
+				if !add(uint16(port)) {
+					warnings = append(warnings, fmt.Sprintf("listen_ports range %q exceeded limit of %d ports", spec, limit))
+					return ports, warnings
+				}
+			}
+			continue
+		}
+		port, err := strconv.ParseUint(spec, 10, 16)
+		if err != nil || port == 0 {
+			warnings = append(warnings, fmt.Sprintf("invalid listen_ports entry %q", spec))
+			continue
+		}
+		if !add(uint16(port)) {
+			warnings = append(warnings, fmt.Sprintf("listen_ports exceeded limit of %d ports", limit))
+			return ports, warnings
+		}
 	}
-	return nodes, nil
+	return ports, warnings
 }
 
 func parseSnell(path string, data []byte, detectVersion func() int) ([]model.Node, error) {
@@ -266,13 +386,13 @@ func parseSnell(path string, data []byte, detectVersion func() int) ([]model.Nod
 		return nil, err
 	}
 	version := 0
-	if configured, parseErr := strconv.Atoi(values["version"]); parseErr == nil && (configured == 5 || configured == 6) {
+	if configured, parseErr := strconv.Atoi(values["version"]); parseErr == nil && (configured == 4 || configured == 5 || configured == 6) {
 		version = configured
 	} else if detectVersion != nil {
 		version = detectVersion()
 	}
-	if version != 5 && version != 6 {
-		return nil, errors.New("Snell v5/v6 binary version could not be identified")
+	if version != 4 && version != 5 && version != 6 {
+		return nil, errors.New("Snell v4/v5/v6 binary version could not be identified")
 	}
 	psk := values["psk"]
 	if psk == "" {
@@ -283,10 +403,10 @@ func parseSnell(path string, data []byte, detectVersion func() int) ([]model.Nod
 		ListenPort: port, Enabled: true, Managed: false, Source: "snell:" + filepath.Clean(path),
 		Snell: &model.SnellSpec{Version: version, PSK: psk},
 	}
-	if version == 5 {
+	if version == 4 || version == 5 {
 		node.Snell.ObfsMode = strings.ToLower(values["obfs"])
 		if node.Snell.ObfsMode == "tls" {
-			// sing-box v5 exposes none/http; standalone Snell's historical tls
+			// sing-box exposes none/http; standalone Snell's historical tls
 			// obfuscation is not client-export compatible here, so keep it visible
 			// only when it maps to a supported mode.
 			node.Snell.ObfsMode = ""
@@ -311,18 +431,21 @@ func transportSettings(transport *struct {
 		return "tcp", nil
 	}
 	settings := map[string]string{}
-	if transport.Path != "" {
+	if transport.Path != "" && model.AllowedRealityTransportSetting(transport.Type, "path") {
 		settings["path"] = transport.Path
 	}
-	if transport.ServiceName != "" {
+	if transport.ServiceName != "" && model.AllowedRealityTransportSetting(transport.Type, "service_name") {
 		settings["service_name"] = transport.ServiceName
 	}
 	host := rawString(transport.Host)
 	if host == "" {
 		host = rawString(transport.Headers.Host)
 	}
-	if host != "" {
+	if host != "" && model.AllowedRealityTransportSetting(transport.Type, "host") {
 		settings["host"] = host
+	}
+	if len(settings) == 0 {
+		settings = nil
 	}
 	return transport.Type, settings
 }
@@ -430,11 +553,14 @@ func discoveredName(tag, path, protocol string, index int) string {
 
 func trimName(value string) string {
 	value = strings.TrimSpace(value)
-	runes := []rune(value)
-	if len(runes) <= 96 {
+	if len(value) <= 96 {
 		return value
 	}
-	return string(runes[:96])
+	cut := 96
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(value[:cut])
 }
 
 func firstNonEmpty(values ...string) string {
@@ -480,6 +606,20 @@ func stripJSONComments(data []byte) []byte {
 			}
 			if index < len(data) {
 				result = append(result, '\n')
+			}
+			continue
+		}
+		if char == '/' && index+1 < len(data) && data[index+1] == '*' {
+			index += 2
+			for index < len(data) {
+				if data[index] == '*' && index+1 < len(data) && data[index+1] == '/' {
+					index++
+					break
+				}
+				if data[index] == '\n' {
+					result = append(result, '\n')
+				}
+				index++
 			}
 			continue
 		}
