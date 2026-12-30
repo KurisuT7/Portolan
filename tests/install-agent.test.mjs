@@ -52,27 +52,39 @@ test("installer takes panel-selected cores and upgrades running cores safely wit
   assert.match(unit, /^ReadWritePaths=\/etc\/portolan \/usr\/local\/lib\/portolan$/m);
 
   const firstInstall = installer.indexOf('install -o root -g root -m 0755 "$agent_binary"');
+  const agentStop = installer.indexOf("systemctl stop portolan-agent.service");
   const check = installer.indexOf('"$sing_binary" check -c "$active/00-base.json"');
-  assert.ok(check > 0, "the new core must check the active release");
+  const coreHash = installer.indexOf("if same_file \"$sing_binary\" /usr/local/lib/portolan/sing-box");
+  const coreSnapshot = installer.indexOf("systemctl is-active --quiet portolan-sing-box.service");
+  const backupCopy = installer.indexOf('cp -p "/usr/local/lib/portolan/$bin" "$backup_dir/bin/$bin"');
+  assert.ok(agentStop > 0, "existing Agent must be stopped before snapshotting state");
+  assert.ok(check > agentStop, "the active config check must run after stopping the Agent");
+  assert.ok(coreHash > agentStop, "core binary hashing must run after stopping the Agent");
+  assert.ok(coreSnapshot > agentStop, "core unit snapshotting must run after stopping the Agent");
+  assert.ok(backupCopy > agentStop, "file backups must run after stopping the Agent");
   assert.ok(check < firstInstall, "the check must precede binary replacement");
   for (const run of ['"$agent_binary" version >/dev/null', '"$sing_binary" version >/dev/null', '"$realm_binary" -v >/dev/null']) {
     const index = installer.indexOf(run);
-    assert.ok(index > 0 && index < firstInstall, `${run} must run before anything is replaced`);
+    assert.ok(index > 0 && index < agentStop, `${run} must run before any systemctl call`);
   }
 
-  // Main upgrade flow: daemon-reload -> restart/verify changed active cores -> enroll -> restart agent.
+  // Main upgrade flow: daemon-reload -> restart/verify changed active cores -> enroll -> restart/verify agent -> disarm rollback.
   const mainBody = installer.slice(installer.indexOf("rollback_armed=true"));
   const daemonReload = mainBody.indexOf("systemctl daemon-reload");
   const coreRestart = mainBody.indexOf("systemctl restart portolan-sing-box.service");
   const coreVerify = mainBody.indexOf('systemctl is-active --quiet "$unit"');
   const enroll = mainBody.indexOf("/usr/local/lib/portolan/portolan-agent enroll");
   const agentRestart = mainBody.indexOf("systemctl restart portolan-agent.service");
+  const agentVerify = mainBody.indexOf("systemctl is-active --quiet portolan-agent.service", agentRestart);
+  const disarmRollback = mainBody.indexOf("rollback_armed=false", agentRestart);
 
   assert.ok(daemonReload > 0, "daemon-reload must run after installing units");
   assert.ok(coreRestart > daemonReload, "core restart must follow daemon-reload");
   assert.ok(coreVerify > coreRestart, "restarted cores must be verified active");
   assert.ok(enroll > coreVerify, "enrollment must run only after upgraded cores stay active");
   assert.ok(agentRestart > enroll, "Agent service restarts after enrollment");
+  assert.ok(agentVerify > agentRestart, "Agent service must be verified active after restart");
+  assert.ok(disarmRollback > agentVerify, "rollback must stay armed until Agent liveness succeeds");
 
   assert.match(installer, /install -o root -g root -m 0644 "\$tmp_dir\/units\/\$unit_name" "\/etc\/systemd\/system\/\$unit_name"/);
   assert.match(installer, /if \[ "\$sing_changed" = true \] && \[ "\$sing_was_active" = true \]; then/);

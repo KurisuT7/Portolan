@@ -152,6 +152,19 @@ case "\$cmd" in
     ;;
   stop)
     unit=\${2:-}
+    if [ "\$fail_mode" = "drain-mutates" ] && [ "\$unit" = "portolan-agent.service" ]; then
+      printf 'inactive\n' >"\$state_dir/portolan-realm@fwd1.service"
+      printf 'active\n' >"\$state_dir/portolan-realm@fwd2.service"
+      cat >/usr/local/lib/portolan/sing-box <<'DRAINEOF'
+#!/bin/sh
+case "\${1:-}" in
+  version) printf 'sing-box version 1.0.1-drained\n'; exit 0 ;;
+  check) exit 0 ;;
+esac
+exit 0
+DRAINEOF
+      chmod 0755 /usr/local/lib/portolan/sing-box
+    fi
     printf 'inactive\n' >"\$state_dir/\$unit"
     exit 0
     ;;
@@ -169,8 +182,16 @@ case "\$cmd" in
       fi
     fi
     if [ "\$fail_mode" = "agent-restart-fail" ] && [ "\$unit" = "portolan-agent.service" ]; then
-      printf 'failed\n' >"\$state_dir/\$unit"
-      exit 1
+      if /usr/local/lib/portolan/portolan-agent version | grep -q 'new'; then
+        printf 'failed\n' >"\$state_dir/\$unit"
+        exit 1
+      fi
+    fi
+    if [ "\$fail_mode" = "agent-unhealthy" ] && [ "\$unit" = "portolan-agent.service" ]; then
+      if /usr/local/lib/portolan/portolan-agent version | grep -q 'new'; then
+        printf 'activating\n' >"\$state_dir/\$unit"
+        exit 0
+      fi
     fi
     printf 'active\n' >"\$state_dir/\$unit"
     exit 0
@@ -326,7 +347,8 @@ grep -q 'OLD_AGENT_TOKEN_00000000000000000000' "$case3/etc/portolan/agent.json" 
 [ "$(cat "$case3/state/portolan-agent.service")" = "active" ] || fail "case 3: agent is not active after rollback"
 
 # Case 4: enroll succeeds, then final restart of portolan-agent.service fails ->
-# keep the newly enrolled agent.json instead of overwriting with the revoked token.
+# keep the newly enrolled agent.json, restore the previous Agent binary and unit,
+# and restart the previous Agent while leaving verified cores untouched.
 case4="$work_dir/case4"
 setup_case "$case4" agent-restart-fail
 good_enroll_agent="$work_dir/good-enroll-agent"
@@ -354,5 +376,97 @@ grep -q 'new /etc/portolan/agent.json was kept' "$case4/out.log" || {
 }
 grep -q 'NEW_ENROLLED_TOKEN_11111111111111111' "$case4/etc/portolan/agent.json" || fail "case 4: newly enrolled agent.json was overwritten"
 [ "$(stat -c '%a' "$case4/etc/portolan/agent.json")" = "600" ] || fail "case 4: agent.json mode is not 600"
+[ "$("$case4/usr_local_lib/portolan/portolan-agent" version)" = "v0.0.0-old" ] || fail "case 4: old agent binary was not restored"
+grep -qxF '# old agent unit' "$case4/etc/systemd/system/portolan-agent.service" || fail "case 4: old agent unit was not restored"
+[ "$(cat "$case4/state/portolan-agent.service")" = "active" ] || fail "case 4: previous agent was not restarted"
+[ "$("$case4/usr_local_lib/portolan/sing-box" version)" = "sing-box version 1.1.0-new" ] || fail "case 4: verified sing-box should remain upgraded"
+[ "$("$case4/usr_local_lib/portolan/realm" -v)" = "Realm 2.1.0-new" ] || fail "case 4: verified realm should remain upgraded"
+
+# Case 5: Type=simple crash after enroll where systemctl restart exits zero but
+# portolan-agent.service drops to activating -> fail, restore old Agent binary/unit,
+# preserve newly enrolled agent.json, and restart old Agent.
+case5="$work_dir/case5"
+setup_case "$case5" agent-unhealthy
+if run_installer_in_ns "$case5" "$good_enroll_agent" "$good_enroll_sha" >"$case5/out.log" 2>&1; then
+  cat "$case5/out.log" >&2
+  fail "case 5: crashing agent should fail liveness check"
+fi
+if grep -q 'Portolan Agent is installed' "$case5/out.log"; then
+  cat "$case5/out.log" >&2
+  fail "case 5: installer printed success despite crashed agent"
+fi
+grep -q 'new /etc/portolan/agent.json was kept' "$case5/out.log" || {
+  cat "$case5/out.log" >&2
+  fail "case 5: missing post-enrollment rollback diagnostic"
+}
+grep -q 'NEW_ENROLLED_TOKEN_11111111111111111' "$case5/etc/portolan/agent.json" || fail "case 5: newly enrolled agent.json was overwritten"
+[ "$(stat -c '%a' "$case5/etc/portolan/agent.json")" = "600" ] || fail "case 5: agent.json mode is not 600"
+[ "$("$case5/usr_local_lib/portolan/portolan-agent" version)" = "v0.0.0-old" ] || fail "case 5: old agent binary was not restored"
+grep -qxF '# old agent unit' "$case5/etc/systemd/system/portolan-agent.service" || fail "case 5: old agent unit was not restored"
+[ "$(cat "$case5/state/portolan-agent.service")" = "active" ] || fail "case 5: previous agent was not restarted"
+
+# Case 6: Stopping portolan-agent drains an in-flight job that changes active
+# Realm units and sing-box binary; installer must snapshot post-drain state.
+case6="$work_dir/case6"
+setup_case "$case6" drain-mutates
+# Pre-install the same sing-box binary as the new archive so pre-drain hashing
+# would wrongly think sing_changed=false before drain swaps it to 1.0.1-drained.
+cat >"$case6/usr_local_lib/portolan/sing-box" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+  version) printf "sing-box version 1.1.0-new\n"; exit 0 ;;
+  check) exit 0 ;;
+esac
+exit 0
+EOF
+chmod 0755 "$case6/usr_local_lib/portolan/sing-box"
+if ! run_installer_in_ns "$case6" "$good_enroll_agent" "$good_enroll_sha" >"$case6/out.log" 2>&1; then
+  cat "$case6/out.log" >&2
+  fail "case 6: upgrade after drain mutation should succeed"
+fi
+grep -qxF 'restart portolan-sing-box.service' "$case6/systemctl.log" || {
+  cat "$case6/systemctl.log" >&2
+  fail "case 6: sing-box was not restarted using post-drain binary hash"
+}
+grep -qxF 'restart portolan-realm@fwd2.service' "$case6/systemctl.log" || {
+  cat "$case6/systemctl.log" >&2
+  fail "case 6: post-drain active Realm unit fwd2 was not restarted"
+}
+if grep -qxF 'restart portolan-realm@fwd1.service' "$case6/systemctl.log"; then
+  cat "$case6/systemctl.log" >&2
+  fail "case 6: stale pre-drain Realm unit fwd1 was restarted"
+fi
+
+# Case 7: sing-box check fails after stopping active agent -> cleanup restarts
+# portolan-agent.service and leaves all host files unchanged.
+case7="$work_dir/case7"
+bad_check_sing="$work_dir/sing-box-bad-check.tar.gz"
+build_core_archive sing-box '#!/bin/sh
+case "${1:-}" in
+  version) printf "sing-box version 1.2.0-badcheck\n"; exit 0 ;;
+  check) printf "config rejected\n" >&2; exit 1 ;;
+esac
+exit 0' "$bad_check_sing"
+bad_check_sha=$(sha256_of "$bad_check_sing")
+saved_sing_archive=$SING_ARCHIVE
+saved_sing_sha=$SING_SHA
+SING_ARCHIVE=$bad_check_sing
+SING_SHA=$bad_check_sha
+setup_case "$case7" none
+if run_installer_in_ns "$case7" "$good_enroll_agent" "$good_enroll_sha" >"$case7/out.log" 2>&1; then
+  cat "$case7/out.log" >&2
+  fail "case 7: rejected active sing-box config should fail"
+fi
+SING_ARCHIVE=$saved_sing_archive
+SING_SHA=$saved_sing_sha
+grep -q 'rejects the active configuration' "$case7/out.log" || {
+  cat "$case7/out.log" >&2
+  fail "case 7: missing config rejection message"
+}
+[ "$(cat "$case7/state/portolan-agent.service")" = "active" ] || fail "case 7: cleanup did not restart stopped portolan-agent.service"
+[ "$("$case7/usr_local_lib/portolan/portolan-agent" version)" = "v0.0.0-old" ] || fail "case 7: agent binary was modified"
+[ "$("$case7/usr_local_lib/portolan/sing-box" version)" = "sing-box version 1.0.0-old" ] || fail "case 7: sing-box binary was modified"
+grep -qxF '# old agent unit' "$case7/etc/systemd/system/portolan-agent.service" || fail "case 7: agent unit was modified"
+grep -q 'OLD_AGENT_TOKEN_00000000000000000000' "$case7/etc/portolan/agent.json" || fail "case 7: agent.json was modified"
 
 printf 'PASS: all install-agent transaction and rollback checks succeeded\n'

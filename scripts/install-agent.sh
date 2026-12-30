@@ -86,6 +86,7 @@ backup_dir="$tmp_dir/backup"
 active_realm_units="$tmp_dir/active-realm-units"
 cores_to_verify="$tmp_dir/cores-to-verify"
 rollback_armed=false
+restart_agent_on_exit=false
 enrolled=false
 agent_was_active=false
 sing_was_active=false
@@ -94,7 +95,24 @@ realm_restarted=false
 
 rollback_install() {
   if [ "$enrolled" = true ]; then
-    printf 'portolan install: enrollment succeeded and the new /etc/portolan/agent.json was kept (the previous token was revoked), but starting portolan-agent.service failed. Check: journalctl -u portolan-agent\n' >&2
+    restored_agent=false
+    if [ -f "$backup_dir/bin/portolan-agent" ]; then
+      if install -o root -g root -m 0755 "$backup_dir/bin/portolan-agent" /usr/local/lib/portolan/portolan-agent; then
+        restored_agent=true
+      fi
+    fi
+    if [ -f "$backup_dir/units/portolan-agent.service" ]; then
+      install -o root -g root -m 0644 "$backup_dir/units/portolan-agent.service" /etc/systemd/system/portolan-agent.service || true
+    fi
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ "$restored_agent" = true ] && [ "$agent_was_active" = true ]; then
+      systemctl restart portolan-agent.service >/dev/null 2>&1 || true
+    fi
+    if [ "$restored_agent" = true ]; then
+      printf 'portolan install: enrollment succeeded and the new /etc/portolan/agent.json was kept (the previous token was revoked), but portolan-agent.service failed to stay active; restored the previous Agent binary and unit. Check: journalctl -u portolan-agent\n' >&2
+    else
+      printf 'portolan install: enrollment succeeded and the new /etc/portolan/agent.json was kept (the previous token was revoked), but starting portolan-agent.service failed. Check: journalctl -u portolan-agent\n' >&2
+    fi
     return 0
   fi
   printf 'portolan install: upgrade failed before enrollment completed; rolling back changes...\n' >&2
@@ -136,6 +154,9 @@ cleanup() {
   if [ "$rollback_armed" = true ]; then
     rollback_armed=false
     rollback_install || true
+  elif [ "$restart_agent_on_exit" = true ]; then
+    restart_agent_on_exit=false
+    systemctl start portolan-agent.service >/dev/null 2>&1 || true
   fi
   rm -rf -- "$tmp_dir" || true
 }
@@ -181,22 +202,12 @@ realm_binary=$(find "$tmp_dir/realm" -type f -name realm -print -quit)
 [ -n "$sing_binary" ] && [ -f "$sing_binary" ] || die "sing-box archive layout is unexpected"
 [ -n "$realm_binary" ] && [ -f "$realm_binary" ] || die "Realm archive layout is unexpected"
 
-# The new Agent and cores must run on this host, and sing-box must accept the
-# active configuration, before anything on the host changes.
+# The new Agent and cores must run on this host before any service or host file
+# is touched.
 chmod 0755 "$agent_binary"
 "$agent_binary" version >/dev/null || die "the new Agent does not run on this host; nothing was changed"
 "$sing_binary" version >/dev/null || die "the new sing-box does not run on this host; nothing was changed"
 "$realm_binary" -v >/dev/null || die "the new Realm does not run on this host; nothing was changed"
-active=/etc/portolan/runtime/current/sing-box
-if [ -f "$active/00-base.json" ]; then
-  "$sing_binary" check -c "$active/00-base.json" -C "$active/conf.d" ||
-    die "the new sing-box rejects the active configuration; nothing was changed"
-fi
-same_file() { [ -f "$2" ] && [ "$(sha256sum <"$1")" = "$(sha256sum <"$2")" ]; }
-sing_changed=true
-realm_changed=true
-if same_file "$sing_binary" /usr/local/lib/portolan/sing-box; then sing_changed=false; fi
-if same_file "$realm_binary" /usr/local/lib/portolan/realm; then realm_changed=false; fi
 
 mkdir -p "$tmp_dir/units"
 cat >"$tmp_dir/units/portolan-agent.service" <<'EOF'
@@ -290,12 +301,29 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 WantedBy=multi-user.target
 EOF
 
+# Stop the running Agent before checking active config, hashing binaries,
+# snapshotting running core units, or backing up files so in-flight jobs drain
+# first and cannot invalidate the snapshot.
+if systemctl is-active --quiet portolan-agent.service; then
+  agent_was_active=true
+  restart_agent_on_exit=true
+  systemctl stop portolan-agent.service || die "failed to stop portolan-agent.service; nothing was changed"
+fi
+
+active=/etc/portolan/runtime/current/sing-box
+if [ -f "$active/00-base.json" ]; then
+  "$sing_binary" check -c "$active/00-base.json" -C "$active/conf.d" ||
+    die "the new sing-box rejects the active configuration; nothing was changed"
+fi
+same_file() { [ -f "$2" ] && [ "$(sha256sum <"$1")" = "$(sha256sum <"$2")" ]; }
+sing_changed=true
+realm_changed=true
+if same_file "$sing_binary" /usr/local/lib/portolan/sing-box; then sing_changed=false; fi
+if same_file "$realm_binary" /usr/local/lib/portolan/realm; then realm_changed=false; fi
+
 # Record only Portolan-owned service state and back up existing files before
 # changing anything on the host.
 : >"$active_realm_units"
-if systemctl is-active --quiet portolan-agent.service; then
-  agent_was_active=true
-fi
 if systemctl is-active --quiet portolan-sing-box.service; then
   sing_was_active=true
 fi
@@ -324,9 +352,7 @@ else
 fi
 
 rollback_armed=true
-if [ "$agent_was_active" = true ]; then
-  systemctl stop portolan-agent.service || true
-fi
+restart_agent_on_exit=false
 
 if ! getent group portolan >/dev/null 2>&1; then
   groupadd --system portolan
@@ -404,6 +430,8 @@ systemctl enable portolan-agent.service
 # `enable --now` does not restart an already running Agent after a reinstall.
 # Always restart so the process loads the newly enrolled server ID and token.
 systemctl restart portolan-agent.service
+sleep 2
+systemctl is-active --quiet portolan-agent.service || die "portolan-agent.service did not stay active after upgrade"
 rollback_armed=false
 printf '\nPortolan Agent is installed. Existing proxy services were not modified.\n'
 /usr/local/lib/portolan/sing-box version | head -n 1
