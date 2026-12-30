@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	jobRetention     = 30 * 24 * time.Hour
-	jobPruneInterval = time.Hour
+	jobRetention          = 30 * 24 * time.Hour
+	jobPruneInterval      = time.Hour
+	agentUpdateLeaseBlock = 5 * time.Minute
 )
 
 func (s *Store) ListJobs(ctx context.Context, limit int) ([]JobSummary, error) {
@@ -192,6 +193,20 @@ func (s *Store) NextJob(ctx context.Context, serverID string) (*agentproto.Job, 
 		return nil, err
 	}
 	defer tx.Rollback()
+	now := time.Now().UTC()
+	var activeUpdateStarted string
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(started_at,created_at) FROM jobs
+		WHERE server_id=? AND type=? AND state='running'
+		ORDER BY created_at DESC,id DESC LIMIT 1`, serverID, agentproto.AgentUpdateJob).
+		Scan(&activeUpdateStarted)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if err == nil {
+		if startedAt, parseErr := time.Parse(time.RFC3339Nano, activeUpdateStarted); parseErr == nil && now.Sub(startedAt) < agentUpdateLeaseBlock {
+			return nil, nil
+		}
+	}
 	var job agentproto.Job
 	var sealed, created string
 	err = tx.QueryRowContext(ctx, `SELECT id,type,sealed_payload,created_at FROM jobs WHERE server_id=? AND state='pending' ORDER BY created_at LIMIT 1`, serverID).
@@ -202,7 +217,7 @@ func (s *Store) NextJob(ctx context.Context, serverID string) (*agentproto.Job, 
 	if err != nil {
 		return nil, err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE jobs SET state='running',started_at=? WHERE id=? AND state='pending'`, time.Now().UTC().Format(time.RFC3339Nano), job.ID)
+	result, err := tx.ExecContext(ctx, `UPDATE jobs SET state='running',started_at=? WHERE id=? AND state='pending'`, now.Format(time.RFC3339Nano), job.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -231,6 +246,14 @@ func (s *Store) CompleteJob(ctx context.Context, serverID, jobID string, success
 		result = result[:4096]
 	}
 	now := time.Now().UTC()
+	var jobType string
+	if err := s.db.QueryRowContext(ctx, `SELECT type FROM jobs WHERE id=? AND server_id=? AND state='running'`, jobID, serverID).
+		Scan(&jobType); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
 	changed, err := s.db.ExecContext(ctx, `UPDATE jobs SET state=?,result=?,finished_at=? WHERE id=? AND server_id=? AND state='running'`,
 		state, result, now.Format(time.RFC3339Nano), jobID, serverID)
 	if err != nil {
@@ -239,6 +262,9 @@ func (s *Store) CompleteJob(ctx context.Context, serverID, jobID string, success
 	count, _ := changed.RowsAffected()
 	if count != 1 {
 		return ErrNotFound
+	}
+	if jobType == agentproto.AgentUpdateJob {
+		s.notifyJobs(serverID)
 	}
 	return s.maybePruneJobs(ctx, now)
 }

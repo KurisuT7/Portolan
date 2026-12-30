@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/KurisuT7/Portolan/internal/agentproto"
 	"github.com/KurisuT7/Portolan/internal/model"
@@ -79,5 +80,63 @@ func TestAgentUpdatesReplacePendingRequestsAndAppearWithCoreUpdates(t *testing.T
 	}
 	if _, err := s.EnqueueAgentUpdate(ctx, "srv_missing", payload); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing server: %v", err)
+	}
+}
+
+func TestNextJobWithholdsPendingJobsDuringActiveAgentUpdateAndWakesOnCompletion(t *testing.T) {
+	ctx := context.Background()
+	s, server, _ := forwardTestStore(t)
+
+	payload := agentproto.AgentUpdatePayload{Version: "v0.4.8", SHA256: map[string]string{"amd64": "a", "arm64": "b"}}
+	if _, err := s.EnqueueAgentUpdate(ctx, server.ID, payload); err != nil {
+		t.Fatal(err)
+	}
+	updateJob, err := s.NextJob(ctx, server.ID)
+	if err != nil || updateJob == nil || updateJob.Type != agentproto.AgentUpdateJob {
+		t.Fatalf("expected agent update job, got %#v err=%v", updateJob, err)
+	}
+	if err := s.EnqueueSync(ctx, server.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// While update-agent is running within its active window, NextJob must withhold pending sync jobs.
+	if blocked, err := s.NextJob(ctx, server.ID); err != nil || blocked != nil {
+		t.Fatalf("NextJob leased job during active agent update: %#v err=%v", blocked, err)
+	}
+
+	changed, unwatch := s.WatchJobs(server.ID)
+	defer unwatch()
+	if err := s.CompleteJob(ctx, server.ID, updateJob.ID, true, `{"version":"v0.4.8"}`); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("CompleteJob did not wake WatchJobs after agent update completion")
+	}
+
+	syncJob, err := s.NextJob(ctx, server.ID)
+	if err != nil || syncJob == nil || syncJob.Type != "sync" {
+		t.Fatalf("expected queued sync job after agent update completion, got %#v err=%v", syncJob, err)
+	}
+
+	// A stale running agent update older than agentUpdateLeaseBlock must not deadlock the queue.
+	if _, err := s.EnqueueAgentUpdate(ctx, server.ID, payload); err != nil {
+		t.Fatal(err)
+	}
+	staleUpdate, err := s.NextJob(ctx, server.ID)
+	if err != nil || staleUpdate == nil || staleUpdate.Type != agentproto.AgentUpdateJob {
+		t.Fatalf("expected second agent update job, got %#v err=%v", staleUpdate, err)
+	}
+	staleStart := time.Now().UTC().Add(-agentUpdateLeaseBlock - time.Minute).Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx, `UPDATE jobs SET started_at=? WHERE id=?`, staleStart, staleUpdate.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnqueueSync(ctx, server.ID); err != nil {
+		t.Fatal(err)
+	}
+	unblocked, err := s.NextJob(ctx, server.ID)
+	if err != nil || unblocked == nil || unblocked.Type != "sync" {
+		t.Fatalf("stale running agent update wedged NextJob: %#v err=%v", unblocked, err)
 	}
 }

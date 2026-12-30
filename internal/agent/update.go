@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -199,8 +200,8 @@ func (c *Client) updateMarkerPath() string {
 }
 
 // finishUpdate completes an update job left by the previous Agent process
-// once this process has reached the panel. It reports whether nothing is left
-// to do.
+// directly with the panel before disarming rollback or removing the backup
+// binary. It reports whether nothing is left to do.
 func (c *Client) finishUpdate(ctx context.Context) bool {
 	if c.config.Path == "" || c.replacing.Load() {
 		return true
@@ -222,19 +223,49 @@ func (c *Client) finishUpdate(ctx context.Context) bool {
 	case marker.Version == buildinfo.Version:
 		success, message = true, ""
 	}
-	if marker.State == updatePending {
-		c.disarmRollback(ctx)
-		_ = os.Remove(marker.Binary + ".previous")
-	}
 	if err := c.completeJob(ctx, marker.JobID, success, updateResult(marker.Version, message)); err != nil {
 		var rejected *panelError
-		if !errors.As(err, &rejected) || rejected.Status >= 500 {
+		if !errors.As(err, &rejected) || rejected.Status >= 500 ||
+			rejected.Status == http.StatusUnauthorized || rejected.Status == http.StatusForbidden {
 			slog.Warn("Agent update completion report failed", "job", marker.JobID, "error", err)
 			return false
 		}
 	}
+	if marker.State == updatePending {
+		disarmCtx := ctx
+		var cancel context.CancelFunc
+		if disarmCtx.Err() != nil {
+			disarmCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), jobCompleteTimeout)
+		}
+		c.disarmRollback(disarmCtx)
+		if cancel != nil {
+			cancel()
+		}
+		_ = os.Remove(marker.Binary + ".previous")
+	}
 	_ = os.Remove(path)
 	return true
+}
+
+// settleUpdate confirms any pending Agent update before job polling starts so
+// queued rollouts or broken local runtime files cannot trigger a false rollback.
+func (c *Client) settleUpdate(ctx context.Context) error {
+	backoff := c.updateRetryBase
+	maxBackoff := 15 * time.Second
+	if backoff <= 0 {
+		backoff = time.Second
+	} else if backoff < maxBackoff {
+		maxBackoff = minimumDuration(backoff*4, maxBackoff)
+	}
+	for {
+		if c.finishUpdate(ctx) {
+			return nil
+		}
+		if !wait(ctx, backoff) {
+			return ctx.Err()
+		}
+		backoff = minimumDuration(backoff*2, maxBackoff)
+	}
 }
 
 // Check confirms that the configuration loads and the panel accepts this
