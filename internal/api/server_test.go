@@ -269,12 +269,13 @@ func TestAgentDiscoveryRejectsInvalidItemsIndividuallyWithoutLeakingSecrets(t *t
 	var body struct {
 		Created  int `json:"created"`
 		Updated  int `json:"updated"`
+		Deleted  int `json:"deleted"`
 		Rejected int `json:"rejected"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Created != 1 || body.Updated != 0 || body.Rejected != 2 {
+	if body.Created != 1 || body.Updated != 0 || body.Deleted != 0 || body.Rejected != 2 {
 		t.Fatalf("unexpected discovery summary: %+v", body)
 	}
 	items, err := server.store.ListNodes(context.Background())
