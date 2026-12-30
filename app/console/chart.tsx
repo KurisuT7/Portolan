@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { ApiForwardProbeHistory } from "../lib/api";
-import { chartScale, formatProbeWindow, getProbePointWindow, hasLatency, latencyRuns, latencySegments, probeStatusLabel, sampleIndexAt } from "../lib/quality";
+import { chartScale, formatProbeWindow, getProbePointWindow, hasLatency, latencyRuns, latencySegments, probeStatusLabel, sampleIndexAt, shouldClearOnPointerLeave } from "../lib/quality";
 
 const height = 236;
 const pad = { top: 24, right: 10, bottom: 46, left: 46 };
@@ -36,8 +36,18 @@ export function LatencyChart({ history, selected, onSelect }: {
   const timeTicks = width < 520 ? 3 : 5;
   const multiDay = to - from > 86_400_000;
   const active = selected != null && selected < count ? selected : null;
+  const hasSelection = active != null;
   const activePoint = active == null ? undefined : points[active];
   const activeWindow = active == null ? null : getProbePointWindow(points, active, history.summary.to);
+
+  useEffect(() => {
+    if (!hasSelection) return;
+    function dismiss(event: globalThis.PointerEvent) {
+      if (box.current && (!(event.target instanceof Node) || !box.current.contains(event.target))) onSelect(null);
+    }
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [hasSelection, onSelect]);
 
   function inspect(event: PointerEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -68,7 +78,8 @@ export function LatencyChart({ history, selected, onSelect }: {
           aria-valuetext={activePoint && activeWindow ? `${formatProbeWindow(activeWindow.start, activeWindow.end)} ${probeStatusLabel(activePoint.status)}` : "最近时段"}
           onPointerMove={inspect}
           onPointerDown={inspect}
-          onPointerLeave={() => onSelect(null)}
+          onPointerLeave={(event) => { if (shouldClearOnPointerLeave(event.pointerType)) onSelect(null); }}
+          onPointerCancel={() => onSelect(null)}
           onKeyDown={keyboard}
           onBlur={() => onSelect(null)}
         >

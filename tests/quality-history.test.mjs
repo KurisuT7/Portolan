@@ -7,6 +7,7 @@ import {
   isProbeFresh,
   probePointIssue,
   probeStatusLabel,
+  shouldClearOnPointerLeave,
 } from "../app/lib/quality.ts";
 
 const stable = {
@@ -109,4 +110,11 @@ test("accepts only current probe snapshots as live data", () => {
   assert.equal(isProbeFresh({ ...probe, checked_at: "2026-07-26T00:00:00Z" }, now), false);
   assert.equal(isProbeFresh({ ...probe, checked_at: "2026-07-26T00:02:01Z" }, now), false);
   assert.equal(isProbeFresh({ ...probe, checked_at: "not-a-date" }, now), false);
+});
+
+test("clears chart selection on pointerleave only for mouse pointers", () => {
+  assert.equal(shouldClearOnPointerLeave("mouse"), true);
+  assert.equal(shouldClearOnPointerLeave("touch"), false);
+  assert.equal(shouldClearOnPointerLeave("pen"), false);
+  assert.equal(shouldClearOnPointerLeave(""), false);
 });
