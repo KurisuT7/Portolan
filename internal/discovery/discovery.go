@@ -27,7 +27,10 @@ const (
 	maxNodes       = 100
 )
 
-var versionPattern = regexp.MustCompile(`(?i)\bv([56])(?:\.|\b)`)
+var (
+	versionPattern    = regexp.MustCompile(`(?i)\bv([56])(?:\.|\b)`)
+	verifySnellBinary = trustedSnellBinary
+)
 
 type Options struct {
 	Paths         []string
@@ -66,8 +69,13 @@ func Scan(ctx context.Context, options Options) Report {
 	report := Report{Items: []model.Node{}, Warnings: []string{}}
 	paths := expandPaths(options.Paths)
 	snellVersion := options.SnellVersion
-	if snellVersion == 0 {
-		snellVersion = detectSnellVersion(ctx, options.SnellBinaries)
+	snellVersionDetected := snellVersion != 0
+	detectVersion := func() int {
+		if !snellVersionDetected {
+			snellVersion = detectSnellVersion(ctx, options.SnellBinaries)
+			snellVersionDetected = true
+		}
+		return snellVersion
 	}
 	seen := map[string]struct{}{}
 	for _, path := range paths {
@@ -83,7 +91,7 @@ func Scan(ctx context.Context, options Options) Report {
 		if strings.HasSuffix(strings.ToLower(path), ".json") {
 			nodes, err = parseSingBox(path, data)
 		} else {
-			nodes, err = parseSnell(path, data, snellVersion)
+			nodes, err = parseSnell(path, data, detectVersion)
 		}
 		if err != nil {
 			report.Warnings = append(report.Warnings, fmt.Sprintf("%s: %v", path, err))
@@ -233,7 +241,7 @@ func parseSingBox(path string, data []byte) ([]model.Node, error) {
 	return nodes, nil
 }
 
-func parseSnell(path string, data []byte, detectedVersion int) ([]model.Node, error) {
+func parseSnell(path string, data []byte, detectVersion func() int) ([]model.Node, error) {
 	values := map[string]string{}
 	section := ""
 	for _, rawLine := range strings.Split(string(data), "\n") {
@@ -257,9 +265,11 @@ func parseSnell(path string, data []byte, detectedVersion int) ([]model.Node, er
 	if err != nil {
 		return nil, err
 	}
-	version := detectedVersion
+	version := 0
 	if configured, parseErr := strconv.Atoi(values["version"]); parseErr == nil && (configured == 5 || configured == 6) {
 		version = configured
+	} else if detectVersion != nil {
+		version = detectVersion()
 	}
 	if version != 5 && version != 6 {
 		return nil, errors.New("Snell v5/v6 binary version could not be identified")
@@ -346,8 +356,7 @@ func realityPublicKey(privateKey string) (string, error) {
 
 func detectSnellVersion(ctx context.Context, binaries []string) int {
 	for _, binary := range binaries {
-		info, err := os.Stat(binary)
-		if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		if !verifySnellBinary(binary) {
 			continue
 		}
 		commandCtx, cancel := context.WithTimeout(ctx, 2*time.Second)

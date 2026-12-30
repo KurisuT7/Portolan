@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type Protocol string
@@ -418,6 +419,9 @@ func (n Node) Validate() error {
 	if name := strings.TrimSpace(n.Name); name == "" || len(name) > 96 {
 		return errors.New("node name must contain 1 to 96 characters")
 	}
+	if ContainsControl(n.Name) {
+		return errors.New("node name must not contain control characters")
+	}
 	if n.ListenPort == 0 {
 		return errors.New("listen port must be between 1 and 65535")
 	}
@@ -454,6 +458,10 @@ func (r RealitySpec) Validate() error {
 	if strings.TrimSpace(r.UUID) == "" || strings.TrimSpace(r.PrivateKey) == "" || strings.TrimSpace(r.PublicKey) == "" {
 		return errors.New("reality UUID and key pair are required")
 	}
+	if ContainsControl(r.UUID) || ContainsControl(r.PrivateKey) || ContainsControl(r.PublicKey) ||
+		ContainsControl(r.Fingerprint) || ContainsControl(r.MaxTimeDifference) {
+		return errors.New("reality settings must not contain control characters")
+	}
 	if r.Flow != "" && r.Flow != "xtls-rprx-vision" {
 		return fmt.Errorf("unsupported reality flow %q", r.Flow)
 	}
@@ -485,9 +493,12 @@ func (r RealitySpec) Validate() error {
 	if !slices.Contains([]string{"tcp", "http", "ws", "grpc", "httpupgrade"}, transport) {
 		return fmt.Errorf("unsupported reality transport %q", r.Transport)
 	}
-	for key := range r.TransportSettings {
+	for key, value := range r.TransportSettings {
 		if !AllowedRealityTransportSetting(transport, key) {
 			return fmt.Errorf("unsupported reality transport setting %q for transport %q", key, transport)
+		}
+		if ContainsControl(value) {
+			return fmt.Errorf("reality transport setting %q must not contain control characters", key)
 		}
 	}
 	return nil
@@ -516,6 +527,9 @@ func (s SSSpec) Validate() error {
 	if strings.TrimSpace(s.Password) == "" {
 		return errors.New("shadowsocks password is required")
 	}
+	if ContainsControl(s.Password) {
+		return errors.New("shadowsocks password must not contain control characters")
+	}
 	return nil
 }
 
@@ -525,6 +539,9 @@ func (s SnellSpec) Validate() error {
 	}
 	if len(s.PSK) < 12 || len(s.PSK) > 255 {
 		return errors.New("snell PSK must be 12 to 255 bytes")
+	}
+	if ContainsControl(s.PSK) {
+		return errors.New("snell PSK must not contain control characters")
 	}
 	if s.Version == 5 && !slices.Contains([]string{"", "none", "http"}, s.ObfsMode) {
 		return fmt.Errorf("unsupported snell v5 obfs mode %q", s.ObfsMode)
@@ -544,10 +561,10 @@ func (s ShadowTLSSpec) Validate() error {
 	if strings.TrimSpace(s.Password) == "" {
 		return errors.New("ShadowTLS password is required")
 	}
-	if containsASCIIControl(s.Password) {
+	if ContainsControl(s.Password) {
 		return errors.New("ShadowTLS password must not contain control characters")
 	}
-	if containsASCIIControl(s.HandshakeServer) || !validDomain(s.HandshakeServer) {
+	if ContainsControl(s.HandshakeServer) || !validDomain(s.HandshakeServer) {
 		return errors.New("ShadowTLS handshake server must be a valid domain name, not an IP address")
 	}
 	if s.HandshakePort == 0 {
@@ -556,13 +573,21 @@ func (s ShadowTLSSpec) Validate() error {
 	return nil
 }
 
-func containsASCIIControl(value string) bool {
-	for i := 0; i < len(value); i++ {
-		if value[i] < 0x20 || value[i] == 0x7f {
+// ContainsControl reports whether value contains any control character or
+// Unicode line separator.
+func ContainsControl(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			return true
 		}
 	}
 	return false
+}
+
+// ValidHost reports whether value normalizes to a valid IP literal or hostname.
+func ValidHost(value string) bool {
+	host := NormalizeHost(value)
+	return host != "" && len(host) <= 253 && (net.ParseIP(host) != nil || hostPattern.MatchString(host))
 }
 
 func (f Forward) Validate() error {

@@ -216,3 +216,41 @@ func TestShadowTLSValidationRejectsControlCharactersAndAllowsPrintablePunctuatio
 		})
 	}
 }
+
+func TestNodeValidationRejectsControlCharacters(t *testing.T) {
+	t.Parallel()
+	validSS := Node{
+		Name: "东京节点 · 1", Protocol: ProtocolShadowsocks, ListenPort: 8388,
+		SS: &SSSpec{Method: "aes-256-gcm", Password: "8JCsPssfgS8tiRwiMlhARg=="},
+	}
+	if err := validSS.Validate(); err != nil {
+		t.Fatalf("valid Shadowsocks node rejected: %v", err)
+	}
+	validSnell := Node{
+		Name: "已发现 Snell v5 · 6160", Protocol: ProtocolSnell, ListenPort: 6160,
+		Snell: &SnellSpec{Version: 5, PSK: "0123456789abcdef"},
+	}
+	if err := validSnell.Validate(); err != nil {
+		t.Fatalf("valid Snell node rejected: %v", err)
+	}
+
+	for _, bad := range []string{"a\nb", "a\rb", "a\tb", "a\x00b", "a\x7fb", "a\u2028b"} {
+		ssName := validSS
+		ssName.Name = bad
+		if err := ssName.Validate(); err == nil {
+			t.Errorf("node name %q accepted", bad)
+		}
+
+		ssPass := validSS
+		ssPass.SS = &SSSpec{Method: "aes-256-gcm", Password: "secret" + bad}
+		if err := ssPass.Validate(); err == nil {
+			t.Errorf("Shadowsocks password %q accepted", bad)
+		}
+
+		snellPSK := validSnell
+		snellPSK.Snell = &SnellSpec{Version: 5, PSK: "0123456789ab" + bad}
+		if err := snellPSK.Validate(); err == nil {
+			t.Errorf("Snell PSK %q accepted", bad)
+		}
+	}
+}

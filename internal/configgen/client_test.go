@@ -236,3 +236,100 @@ func TestShadowTLSEscapesSIP003OptionsAndDropsUnsafeSurgeLine(t *testing.T) {
 		}
 	})
 }
+
+func TestExportClientGuardsSurgeLinesAgainstInjection(t *testing.T) {
+	t.Parallel()
+	endpoint := PublishedEndpoint{Address: "203.0.113.9", Port: 6160, Name: "Tokyo Edge"}
+	validSnell := model.Node{
+		ID: "snell", Name: "Snell", Protocol: model.ProtocolSnell, ListenPort: 6160,
+		Snell: &model.SnellSpec{Version: 5, PSK: "0123456789abcdef"},
+	}
+	validSS := model.Node{
+		ID: "ss", Name: "SS", Protocol: model.ProtocolShadowsocks, ListenPort: 8388,
+		SS: &model.SSSpec{Method: "aes-256-gcm", Password: "secret"},
+	}
+
+	t.Run("rejects invalid published endpoint fields", func(t *testing.T) {
+		for _, bad := range []PublishedEndpoint{
+			{Address: "203.0.113.9\nEvil = direct", Port: 6160, Name: "Snell"},
+			{Address: "203.0.113.9,tfo=true", Port: 6160, Name: "Snell"},
+			{Address: "203.0.113.9", Port: 0, Name: "Snell"},
+			{Address: "203.0.113.9", Port: 6160, Name: "Snell\nEvil = direct"},
+			{Address: "203.0.113.9", Port: 6160, Name: "Snell\rEvil = direct"},
+			{Address: "203.0.113.9", Port: 6160, Name: "   "},
+		} {
+			if _, err := ExportClient(validSnell, bad); err == nil {
+				t.Errorf("ExportClient accepted invalid endpoint %+v", bad)
+			}
+		}
+	})
+
+	t.Run("omits Surge line for names with Surge delimiters while keeping ss URI", func(t *testing.T) {
+		for _, name := range []string{"edge=http,198.51.100.1,80", "edge,tfo=true"} {
+			ssExport, err := ExportClient(validSS, PublishedEndpoint{Address: "203.0.113.9", Port: 8388, Name: name})
+			if err != nil {
+				t.Fatalf("ExportClient(ss, %q) err = %v", name, err)
+			}
+			if ssExport.SurgeLine != "" {
+				t.Fatalf("expected empty SS SurgeLine for %q, got %q", name, ssExport.SurgeLine)
+			}
+			if !strings.HasPrefix(ssExport.URI, "ss://") {
+				t.Fatalf("expected ss URI to remain available, got %q", ssExport.URI)
+			}
+
+			snellExport, err := ExportClient(validSnell, PublishedEndpoint{Address: "203.0.113.9", Port: 6160, Name: name})
+			if err != nil {
+				t.Fatalf("ExportClient(snell, %q) err = %v", name, err)
+			}
+			if snellExport.SurgeLine != "" {
+				t.Fatalf("expected empty Snell SurgeLine for %q, got %q", name, snellExport.SurgeLine)
+			}
+		}
+	})
+
+	t.Run("omits Snell Surge line when PSK or ShadowTLS password contains Surge delimiters", func(t *testing.T) {
+		for _, psk := range []string{"0123456789ab,tfo=true", "0123456789ab cdef", `0123456789ab"cd`, "0123456789ab'cd"} {
+			node := validSnell
+			node.Snell = &model.SnellSpec{Version: 5, PSK: psk}
+			export, err := ExportClient(node, endpoint)
+			if err != nil {
+				t.Fatalf("ExportClient(snell psk=%q) err = %v", psk, err)
+			}
+			if export.SurgeLine != "" {
+				t.Fatalf("expected empty Snell SurgeLine for PSK %q, got %q", psk, export.SurgeLine)
+			}
+		}
+
+		for _, pw := range []string{"pass,tfo=true", "pass word", `pass"word`, "pass'word"} {
+			node := validSnell
+			node.ShadowTLS = &model.ShadowTLSSpec{Password: pw, HandshakeServer: "aws.amazon.com", HandshakePort: 443}
+			export, err := ExportClient(node, endpoint)
+			if err != nil {
+				t.Fatalf("ExportClient(snell stls=%q) err = %v", pw, err)
+			}
+			if export.SurgeLine != "" {
+				t.Fatalf("expected empty Snell SurgeLine for ShadowTLS password %q, got %q", pw, export.SurgeLine)
+			}
+		}
+	})
+
+	t.Run("defense-in-depth Surge builders reject embedded control chars", func(t *testing.T) {
+		snellWithNewline := validSnell
+		snellWithNewline.Snell = &model.SnellSpec{Version: 5, PSK: "0123456789ab\nEvil = direct"}
+		if got := surgeSnellLine(snellWithNewline, endpoint); got != "" {
+			t.Fatalf("surgeSnellLine allowed newline PSK: %q", got)
+		}
+		if got := surgeSnellLine(validSnell, PublishedEndpoint{Address: "203.0.113.9", Port: 6160, Name: "a\nb"}); got != "" {
+			t.Fatalf("surgeSnellLine allowed newline name: %q", got)
+		}
+
+		ssWithNewline := validSS
+		ssWithNewline.SS = &model.SSSpec{Method: "aes-256-gcm", Password: "secret\nEvil = direct"}
+		if got := surgeShadowsocksLine(ssWithNewline, endpoint); got != "" {
+			t.Fatalf("surgeShadowsocksLine allowed newline password: %q", got)
+		}
+		if got := surgeShadowsocksLine(validSS, PublishedEndpoint{Address: "203.0.113.9", Port: 8388, Name: "a\nb"}); got != "" {
+			t.Fatalf("surgeShadowsocksLine allowed newline name: %q", got)
+		}
+	})
+}
