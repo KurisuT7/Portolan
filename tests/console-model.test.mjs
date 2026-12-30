@@ -120,6 +120,28 @@ test("configuration state trusts the Agent's active release over the job log", (
   assert.equal(ahead.tone, "bad");
   assert.equal(ahead.label, "比面板记录新");
   assert.equal(configurationState({ ...job, state: "failed", applied: "behind" }, false, now).label, "应用失败");
+
+  // Stage-2 recovery failures leave the new release active (applied="current"),
+  // but must remain visible as failed with recovery copy and retry enabled.
+  const recoveryMessage = "新配置已生效，但有未变动服务启动后没有保持运行，请检查服务器日志。";
+  const recovery = configurationState(
+    { ...job, state: "failed", applied: "current", result: JSON.stringify({ message: recoveryMessage }) },
+    false,
+    now,
+  );
+  assert.deepEqual(recovery, { label: "应用失败", tone: "bad", detail: recoveryMessage, retry: true });
+
+  const fleet = {
+    servers: [{ id: "a", name: "入口", address: "203.0.113.1", agent_status: "online", last_seen_at: fresh, egress_ipv4: true, egress_ipv6: false }],
+    nodes: [],
+    forwards: [],
+    probes: [],
+    config: [{ ...job, state: "failed", applied: "current", result: JSON.stringify({ message: recoveryMessage }) }],
+    cores: noCores,
+    traffic: noTraffic,
+  };
+  const items = attentionItems(fleet, buildIndex(fleet), {}, now);
+  assert.deepEqual(items.map((item) => [item.key, item.tone, item.detail]), [["config:a", "bad", "配置应用失败"]]);
 });
 
 test("service state is claimed only from a fresh Agent report", () => {

@@ -105,6 +105,17 @@ func TestPublicConfigResultOnlyReturnsFixedMessages(t *testing.T) {
 	if got := publicConfigResult("failed", known); got != `{"message":"核心配置校验失败，未切换到新配置。"}` {
 		t.Fatalf("known result = %s", got)
 	}
+	for _, recovery := range []string{
+		"新配置已生效，但有未变动服务的端口未监听成功，可能已被其他程序占用，请检查服务器日志。",
+		"新配置已生效，但有未变动服务启动后没有保持运行，请检查服务器日志。",
+		"新配置已生效，但有未变动服务未能恢复运行，请检查服务器日志。",
+	} {
+		raw, _ := json.Marshal(map[string]string{"message": recovery, "private": "do-not-display"})
+		want, _ := json.Marshal(map[string]string{"message": recovery})
+		if got := publicConfigResult("failed", string(raw)); got != string(want) {
+			t.Fatalf("recovery result = %s, want %s", got, want)
+		}
+	}
 	for _, result := range []string{`private-key=do-not-display`, `{"message":"private-key=do-not-display"}`} {
 		got := publicConfigResult("failed", result)
 		if bytes.Contains([]byte(got), []byte("private-key")) || !bytes.Contains([]byte(got), []byte("配置未能应用")) {

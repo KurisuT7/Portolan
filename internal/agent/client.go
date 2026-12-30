@@ -52,11 +52,20 @@ type Client struct {
 	forwardsMu         sync.Mutex
 	forwards           []model.Forward
 	forwardsFreshUntil time.Time
-	// statusMu keeps a runtime report from being read before a host-changing
-	// job applies its change and delivered after that job's completion report.
-	// Downloads run without it so heartbeats and status reports stay live.
-	statusMu sync.Mutex
-	traffic  *traffic.Collector
+	// hostMu guards local host release mutations (Lock) and local reads of the
+	// active release (RLock). It is never held across network I/O.
+	hostMu sync.RWMutex
+	// statusReqMu guards hostChanging, hostGen, and active status HTTP
+	// cancellations so a runtime report read before a host-changing job is
+	// cancelled and dropped instead of overtaking that job's completion report.
+	// Downloads run outside hostMu and beginHostChange so heartbeats stay live.
+	statusReqMu   sync.Mutex
+	hostChanging  int
+	hostGen       uint64
+	statusReqSeq  uint64
+	statusCancels map[uint64]context.CancelFunc
+	rpcTimeout    time.Duration
+	traffic       *traffic.Collector
 	// discoveredPorts are the ports of the existing nodes found by the last
 	// discovery scan; their traffic is counted like that of managed ports.
 	discoveredMu    sync.Mutex
@@ -86,6 +95,8 @@ type Enrollment struct {
 	ServerID   string `json:"server_id"`
 	AgentToken string `json:"agent_token"`
 }
+
+var errStatusSuperseded = errors.New("runtime status report superseded by host change")
 
 const (
 	publicAddressesHeader  = "X-Portolan-Public-Addresses"
@@ -387,7 +398,7 @@ func (c *Client) runJobLoop(ctx context.Context) error {
 				if statusCtx.Err() != nil {
 					statusCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), jobCompleteTimeout)
 				}
-				if err := c.reportStatus(statusCtx); err != nil && ctx.Err() == nil {
+				if err := c.reportStatus(statusCtx); err != nil && !errors.Is(err, errStatusSuperseded) && ctx.Err() == nil {
 					slog.Warn("runtime status report failed", "error", err)
 				}
 				if cancel != nil {
@@ -406,10 +417,12 @@ func (c *Client) handleJob(ctx context.Context, job agentproto.Job) error {
 	}
 	switch job.Type {
 	case "sync":
-		c.statusMu.Lock()
+		c.beginHostChange()
+		defer c.endHostChange()
+		c.hostMu.Lock()
 		result, jobErr := c.applyJob(ctx, job)
+		c.hostMu.Unlock()
 		complete(result, jobErr)
-		c.statusMu.Unlock()
 		return jobErr
 	case model.CoreSingBox.JobType():
 		return c.handleCoreUpdateJob(ctx, model.CoreSingBox, job, complete)
@@ -431,10 +444,12 @@ func (c *Client) handleCoreUpdateJob(ctx context.Context, core model.Core, job a
 		return err
 	}
 	defer os.Remove(archive)
-	c.statusMu.Lock()
+	c.beginHostChange()
+	defer c.endHostChange()
+	c.hostMu.Lock()
 	result, jobErr := c.applyCoreUpdate(ctx, core, payload, archive)
+	c.hostMu.Unlock()
 	complete(result, jobErr)
-	c.statusMu.Unlock()
 	return jobErr
 }
 
@@ -451,22 +466,23 @@ func (c *Client) handleAgentUpdateJob(ctx context.Context, job agentproto.Job, c
 		complete(result, nil)
 		return nil
 	}
-	c.statusMu.Lock()
+	c.beginHostChange()
+	defer c.endHostChange()
+	c.hostMu.Lock()
 	result, jobErr := c.applyAgentUpdate(ctx, job, prepared)
+	c.hostMu.Unlock()
 	if errors.Is(jobErr, ErrReplaced) {
 		// The next Agent process completes the job.
-		c.statusMu.Unlock()
 		return jobErr
 	}
 	complete(result, jobErr)
-	c.statusMu.Unlock()
 	return jobErr
 }
 
 func (c *Client) runStatusLoop(ctx context.Context) error {
 	for {
 		if err := c.reportStatus(ctx); err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !errors.Is(err, errStatusSuperseded) {
 				slog.Warn("runtime status report failed", "error", err)
 			}
 		} else if !c.updateSettled {
@@ -479,10 +495,81 @@ func (c *Client) runStatusLoop(ctx context.Context) error {
 	}
 }
 
+func (c *Client) effectiveRPCTimeout() time.Duration {
+	if c.rpcTimeout > 0 {
+		return c.rpcTimeout
+	}
+	return jobCompleteTimeout
+}
+
+func (c *Client) beginHostChange() {
+	c.statusReqMu.Lock()
+	c.hostChanging++
+	c.hostGen++
+	for id, cancel := range c.statusCancels {
+		cancel()
+		delete(c.statusCancels, id)
+	}
+	c.statusReqMu.Unlock()
+}
+
+func (c *Client) endHostChange() {
+	c.statusReqMu.Lock()
+	c.hostChanging--
+	c.hostGen++
+	c.statusReqMu.Unlock()
+}
+
+func (c *Client) snapshotStatusGen() (uint64, bool) {
+	c.statusReqMu.Lock()
+	defer c.statusReqMu.Unlock()
+	if c.hostChanging > 0 {
+		return 0, false
+	}
+	return c.hostGen, true
+}
+
+func (c *Client) startStatusRequest(ctx context.Context, gen uint64) (context.Context, func(), bool) {
+	c.statusReqMu.Lock()
+	if c.hostChanging > 0 || c.hostGen != gen {
+		c.statusReqMu.Unlock()
+		return nil, nil, false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, c.effectiveRPCTimeout())
+	c.statusReqSeq++
+	id := c.statusReqSeq
+	if c.statusCancels == nil {
+		c.statusCancels = map[uint64]context.CancelFunc{}
+	}
+	c.statusCancels[id] = cancel
+	c.statusReqMu.Unlock()
+	cleanup := func() {
+		c.statusReqMu.Lock()
+		delete(c.statusCancels, id)
+		c.statusReqMu.Unlock()
+		cancel()
+	}
+	return reqCtx, cleanup, true
+}
+
+func (c *Client) statusSuperseded(gen uint64) bool {
+	c.statusReqMu.Lock()
+	defer c.statusReqMu.Unlock()
+	return c.hostChanging > 0 || c.hostGen != gen
+}
+
 func (c *Client) reportStatus(ctx context.Context) error {
-	c.statusMu.Lock()
-	defer c.statusMu.Unlock()
+	if _, ok := c.snapshotStatusGen(); !ok {
+		return errStatusSuperseded
+	}
+	c.hostMu.RLock()
+	gen, ok := c.snapshotStatusGen()
+	if !ok {
+		c.hostMu.RUnlock()
+		return errStatusSuperseded
+	}
 	status, err := applyconfig.Inspect(ctx, c.applyOptions())
+	c.hostMu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -491,13 +578,24 @@ func (c *Client) reportStatus(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	request, err := c.request(ctx, http.MethodPost, "/api/v1/agent/status", bytes.NewReader(body))
+	reqCtx, cleanup, ok := c.startStatusRequest(ctx, gen)
+	if !ok {
+		return errStatusSuperseded
+	}
+	defer cleanup()
+	request, err := c.request(reqCtx, http.MethodPost, "/api/v1/agent/status", bytes.NewReader(body))
 	if err != nil {
+		if ctx.Err() == nil && c.statusSuperseded(gen) {
+			return errStatusSuperseded
+		}
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := c.http.Do(request)
 	if err != nil {
+		if ctx.Err() == nil && c.statusSuperseded(gen) {
+			return errStatusSuperseded
+		}
 		return err
 	}
 	defer response.Body.Close()
@@ -528,9 +626,9 @@ func (c *Client) runTrafficLoop(ctx context.Context) error {
 // reportTraffic sends the current counters of the host's public interfaces
 // and of every port the active release or an existing node listens on.
 func (c *Client) reportTraffic(ctx context.Context) error {
-	c.statusMu.Lock()
+	c.hostMu.RLock()
 	ports, err := applyconfig.ActivePorts(c.config.RuntimeRoot)
-	c.statusMu.Unlock()
+	c.hostMu.RUnlock()
 
 	var report model.TrafficReport
 	if err != nil {
@@ -546,7 +644,9 @@ func (c *Client) reportTraffic(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	request, err := c.request(ctx, http.MethodPost, "/api/v1/agent/traffic", bytes.NewReader(body))
+	reqCtx, cancel := context.WithTimeout(ctx, c.effectiveRPCTimeout())
+	defer cancel()
+	request, err := c.request(reqCtx, http.MethodPost, "/api/v1/agent/traffic", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -605,7 +705,9 @@ func (c *Client) discoverAndReport(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	request, err := c.request(ctx, http.MethodPost, "/api/v1/agent/discovered-nodes", bytes.NewReader(body))
+	reqCtx, cancel := context.WithTimeout(ctx, c.effectiveRPCTimeout())
+	defer cancel()
+	request, err := c.request(reqCtx, http.MethodPost, "/api/v1/agent/discovered-nodes", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -650,7 +752,9 @@ func (c *Client) probeAndReport(ctx context.Context) error {
 }
 
 func (c *Client) listForwards(ctx context.Context) ([]model.Forward, error) {
-	request, err := c.request(ctx, http.MethodGet, "/api/v1/agent/forwards", nil)
+	reqCtx, cancel := context.WithTimeout(ctx, c.effectiveRPCTimeout())
+	defer cancel()
+	request, err := c.request(reqCtx, http.MethodGet, "/api/v1/agent/forwards", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -692,7 +796,9 @@ func (c *Client) rememberForwards(forwards []model.Forward) {
 
 func (c *Client) reportProbes(ctx context.Context, results []model.ForwardProbe) error {
 	body, _ := json.Marshal(map[string]any{"items": results})
-	report, err := c.request(ctx, http.MethodPost, "/api/v1/agent/forward-probes", bytes.NewReader(body))
+	reqCtx, cancel := context.WithTimeout(ctx, c.effectiveRPCTimeout())
+	defer cancel()
+	report, err := c.request(reqCtx, http.MethodPost, "/api/v1/agent/forward-probes", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -785,7 +891,13 @@ func roundMetric(value float64) float64 { return math.Round(value*10) / 10 }
 func (c *Client) nextJob(ctx context.Context, longPoll time.Duration) (*agentproto.Job, error) {
 	waitSeconds := int(math.Ceil(longPoll.Seconds()))
 	path := fmt.Sprintf("/api/v1/agent/jobs/next?wait=%d", waitSeconds)
-	request, err := c.request(ctx, http.MethodGet, path, nil)
+	reqCtx := ctx
+	if longPoll <= 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, c.effectiveRPCTimeout())
+		defer cancel()
+	}
+	request, err := c.request(reqCtx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1067,22 +1179,10 @@ func (c *Client) applyJob(ctx context.Context, job agentproto.Job) (string, erro
 	}
 	result, err := applyconfig.Apply(ctx, payload, c.applyOptions())
 	if err != nil {
-		// Core output may contain protocol secrets. Only a fixed, safe summary
-		// crosses the control-plane boundary; the detailed error stays local.
-		message := "配置未能应用，请检查该服务器的 Agent 日志。"
-		switch {
-		case strings.Contains(err.Error(), "sing-box rejected generated configuration"):
-			message = "核心配置校验失败，未切换到新配置。"
-		case strings.Contains(err.Error(), "is not listening on"):
-			message = "新配置的端口没有监听成功，可能已被其他程序占用；Agent 已尝试恢复上一版配置。"
-		case strings.Contains(err.Error(), "did not stay running"):
-			message = "服务启动后没有保持运行；Agent 已尝试恢复上一版配置，请检查服务器日志。"
-		case strings.Contains(err.Error(), "activate generated configuration"):
-			message = "服务激活失败；Agent 已尝试恢复上一版配置，请检查服务器日志确认恢复结果。"
-		case strings.Contains(err.Error(), "realm engine requested but binary is unavailable"):
-			message = "服务器缺少可用的 Realm 引擎，未切换到新配置。"
+		if result.Revision > 0 {
+			c.rememberForwards(payload.Forwards)
 		}
-		data, _ := json.Marshal(map[string]any{"revision": payload.Revision, "message": message})
+		data, _ := json.Marshal(map[string]any{"revision": payload.Revision, "message": syncFailureMessage(err)})
 		return string(data), err
 	}
 	c.rememberForwards(payload.Forwards)
@@ -1090,14 +1190,48 @@ func (c *Client) applyJob(ctx context.Context, job agentproto.Job) (string, erro
 	return string(data), nil
 }
 
-func (c *Client) completeJob(ctx context.Context, jobID string, success bool, result string) error {
-	if ctx.Err() != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), jobCompleteTimeout)
-		defer cancel()
+// syncFailureMessage maps a local Apply error to a fixed, safe Chinese summary
+// without exposing core output or secrets across the control-plane boundary.
+func syncFailureMessage(err error) string {
+	message := "配置未能应用，请检查该服务器的 Agent 日志。"
+	if err == nil {
+		return message
 	}
+	text := err.Error()
+	switch {
+	case strings.Contains(text, "recover unchanged services"):
+		switch {
+		case strings.Contains(text, "is not listening on"):
+			return "新配置已生效，但有未变动服务的端口未监听成功，可能已被其他程序占用，请检查服务器日志。"
+		case strings.Contains(text, "did not stay running"):
+			return "新配置已生效，但有未变动服务启动后没有保持运行，请检查服务器日志。"
+		default:
+			return "新配置已生效，但有未变动服务未能恢复运行，请检查服务器日志。"
+		}
+	case strings.Contains(text, "sing-box rejected generated configuration"):
+		return "核心配置校验失败，未切换到新配置。"
+	case strings.Contains(text, "is not listening on"):
+		return "新配置的端口没有监听成功，可能已被其他程序占用；Agent 已尝试恢复上一版配置。"
+	case strings.Contains(text, "did not stay running"):
+		return "服务启动后没有保持运行；Agent 已尝试恢复上一版配置，请检查服务器日志。"
+	case strings.Contains(text, "activate generated configuration"):
+		return "服务激活失败；Agent 已尝试恢复上一版配置，请检查服务器日志确认恢复结果。"
+	case strings.Contains(text, "realm engine requested but binary is unavailable"):
+		return "服务器缺少可用的 Realm 引擎，未切换到新配置。"
+	default:
+		return message
+	}
+}
+
+func (c *Client) completeJob(ctx context.Context, jobID string, success bool, result string) error {
+	baseCtx := ctx
+	if baseCtx.Err() != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	reqCtx, cancel := context.WithTimeout(baseCtx, c.effectiveRPCTimeout())
+	defer cancel()
 	body, _ := json.Marshal(map[string]any{"success": success, "result": result})
-	request, err := c.request(ctx, http.MethodPost, "/api/v1/agent/jobs/"+url.PathEscape(jobID)+"/complete", bytes.NewReader(body))
+	request, err := c.request(reqCtx, http.MethodPost, "/api/v1/agent/jobs/"+url.PathEscape(jobID)+"/complete", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
