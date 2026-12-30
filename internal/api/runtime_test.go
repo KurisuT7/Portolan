@@ -224,3 +224,80 @@ func TestAuthenticatedAgentReportsRefreshOnlineStatus(t *testing.T) {
 		t.Fatalf("forwards request did not refresh liveness: status=%s last_seen=%s", got.AgentStatus, got.LastSeenAt)
 	}
 }
+
+func TestDiscoveredNodesAndExportRejectNewlineInjection(t *testing.T) {
+	t.Parallel()
+	server := newTestServer(t)
+	ctx := context.Background()
+	created, enrollmentToken, err := server.store.CreateServer(ctx, model.Server{Name: "Edge", Address: "203.0.113.30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, agentToken, err := server.store.Enroll(ctx, enrollmentToken, "203.0.113.30")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	payload := []byte(`{"items":[
+		{"name":"snell\nINERT_INJECTED","protocol":"snell","listen_port":6160,"source":"/etc/snell/snell-server.conf","snell":{"version":5,"psk":"123456789012\nINERT_PSK"}},
+		{"name":"ss\nINERT_INJECTED","protocol":"shadowsocks","listen_port":8388,"source":"/etc/sing-box/config.json","shadowsocks":{"method":"aes-256-gcm","password":"secret\nINERT_PASS"}}
+	]}`)
+	discoverReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/discovered-nodes", bytes.NewReader(payload))
+	discoverReq.Header.Set("Content-Type", "application/json")
+	discoverReq.Header.Set("Authorization", "Bearer "+agentToken)
+	discoverReq.Header.Set("X-Portolan-Server-ID", created.ID)
+	discoverRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(discoverRec, discoverReq)
+	if discoverRec.Code != http.StatusOK {
+		t.Fatalf("discovered-nodes returned %d: %s", discoverRec.Code, discoverRec.Body.String())
+	}
+	var discoverResp struct {
+		Created  int `json:"created"`
+		Updated  int `json:"updated"`
+		Rejected int `json:"rejected"`
+	}
+	if err := json.Unmarshal(discoverRec.Body.Bytes(), &discoverResp); err != nil {
+		t.Fatal(err)
+	}
+	if discoverResp.Created != 0 || discoverResp.Updated != 0 || discoverResp.Rejected != 2 {
+		t.Fatalf("unexpected discovered-nodes result: %+v", discoverResp)
+	}
+
+	// Valid managed node: export query overrides must also reject newlines and invalid hosts.
+	node, err := server.store.CreateNode(ctx, model.Node{
+		ServerID: created.ID, Name: "Clean Snell", Protocol: model.ProtocolSnell, ListenPort: 6161, Enabled: true,
+		Snell: &model.SnellSpec{Version: 5, PSK: "0123456789abcdef"},
+	}, "Snell v5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, _ := adminSession(t, server)
+	for _, query := range []string{
+		"?address=203.0.113.30%0AEvil%20=%20direct",
+		"?address=203.0.113.30,tfo=true",
+		"?name=Clean%0AEvil%20=%20direct",
+		"?name=Clean%0DEvil%20=%20direct",
+	} {
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, authenticatedRequest(http.MethodGet, "/api/v1/nodes/"+node.ID+"/export"+query, nil, cookie, ""))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("export with %q returned %d: %s", query, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Printable Surge delimiters in name override omit surge_line rather than injecting directives.
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, authenticatedRequest(http.MethodGet, "/api/v1/nodes/"+node.ID+"/export?name=evil=http,198.51.100.1,80", nil, cookie, ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export with delimiter name returned %d: %s", rec.Code, rec.Body.String())
+	}
+	var exported struct {
+		SurgeLine string `json:"surge_line"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &exported); err != nil {
+		t.Fatal(err)
+	}
+	if exported.SurgeLine != "" {
+		t.Fatalf("expected empty surge_line for delimiter name, got %q", exported.SurgeLine)
+	}
+}

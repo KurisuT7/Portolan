@@ -314,6 +314,11 @@ func (s *Server) exportNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "server address is still waiting for Agent auto-detection")
 		return
 	}
+	address = model.NormalizeHost(address)
+	if !model.ValidHost(address) {
+		writeError(w, http.StatusBadRequest, "invalid published address")
+		return
+	}
 	port, mapped := server.PublicPort(address, node.ListenPort)
 	if rawPort := r.URL.Query().Get("port"); rawPort != "" {
 		parsed, err := strconv.ParseUint(rawPort, 10, 16)
@@ -328,6 +333,10 @@ func (s *Server) exportNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := valueOr(r.URL.Query().Get("name"), node.Name)
+	if trimmed := strings.TrimSpace(name); trimmed == "" || len(trimmed) > 96 || model.ContainsControl(name) {
+		writeError(w, http.StatusBadRequest, "invalid published name")
+		return
+	}
 	client, err := configgen.ExportClient(node, configgen.PublishedEndpoint{Address: address, Port: port, Name: name})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

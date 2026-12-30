@@ -29,6 +29,17 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 	if err := node.Validate(); err != nil {
 		return ClientExport{}, err
 	}
+	endpoint.Address = model.NormalizeHost(endpoint.Address)
+	if !model.ValidHost(endpoint.Address) {
+		return ClientExport{}, fmt.Errorf("invalid published address")
+	}
+	if endpoint.Port == 0 {
+		return ClientExport{}, fmt.Errorf("invalid published port")
+	}
+	endpoint.Name = strings.TrimSpace(endpoint.Name)
+	if endpoint.Name == "" || len(endpoint.Name) > 96 || model.ContainsControl(endpoint.Name) {
+		return ClientExport{}, fmt.Errorf("invalid published name")
+	}
 	hostPort := net.JoinHostPort(endpoint.Address, strconv.Itoa(int(endpoint.Port)))
 	switch node.Protocol {
 	case model.ProtocolReality:
@@ -76,21 +87,17 @@ func ExportClient(node model.Node, endpoint PublishedEndpoint) (ClientExport, er
 			Details:   details,
 		}, nil
 	case model.ProtocolSnell:
-		line := fmt.Sprintf("%s = snell, %s, %d, psk=%s, version=%d", endpoint.Name, endpoint.Address, endpoint.Port, node.Snell.PSK, node.Snell.Version)
 		details := map[string]any{"protocol": "snell", "version": node.Snell.Version}
 		if node.Snell.Version == 5 && node.Snell.ObfsMode == "http" {
-			line += ", obfs=http"
 			details["obfs"] = "http"
 		}
 		if node.Snell.Version == 6 && node.Snell.Mode != "" && node.Snell.Mode != "default" {
-			line += ", mode=" + node.Snell.Mode
 			details["mode"] = node.Snell.Mode
 		}
-		if stls := node.ShadowTLS; stls != nil {
-			line += surgeShadowTLS(*stls)
+		if node.ShadowTLS != nil {
 			details["shadow_tls"] = true
 		}
-		return ClientExport{SurgeLine: line, Details: details}, nil
+		return ClientExport{SurgeLine: surgeSnellLine(node, endpoint), Details: details}, nil
 	}
 	return ClientExport{}, fmt.Errorf("unsupported protocol %q", node.Protocol)
 }
@@ -104,15 +111,39 @@ var surgeShadowsocksMethods = []string{
 // surgeShadowsocksLine is empty when Surge cannot express the node. The
 // password is quoted because Base64 keys contain '=', '+' and '/'.
 func surgeShadowsocksLine(node model.Node, endpoint PublishedEndpoint) string {
-	if !slices.Contains(surgeShadowsocksMethods, node.SS.Method) || strings.Contains(node.SS.Password, `"`) {
+	if !slices.Contains(surgeShadowsocksMethods, node.SS.Method) ||
+		unsafeSurgeName(endpoint.Name) ||
+		unsafeSurgeUnquotedValue(endpoint.Address) ||
+		strings.Contains(node.SS.Password, `"`) ||
+		model.ContainsControl(node.SS.Password) {
 		return ""
 	}
-	if node.ShadowTLS != nil && unsafeSurgeUnquotedValue(node.ShadowTLS.Password) {
+	if node.ShadowTLS != nil && (unsafeSurgeUnquotedValue(node.ShadowTLS.Password) || unsafeSurgeUnquotedValue(node.ShadowTLS.HandshakeServer)) {
 		return ""
 	}
 	// The protocol inbound serves UDP on the node port, also behind ShadowTLS.
 	line := fmt.Sprintf(`%s = ss, %s, %d, encrypt-method=%s, password="%s", udp-relay=true`,
 		endpoint.Name, endpoint.Address, endpoint.Port, node.SS.Method, node.SS.Password)
+	if stls := node.ShadowTLS; stls != nil {
+		line += surgeShadowTLS(*stls)
+	}
+	return line
+}
+
+func surgeSnellLine(node model.Node, endpoint PublishedEndpoint) string {
+	if unsafeSurgeName(endpoint.Name) || unsafeSurgeUnquotedValue(endpoint.Address) || unsafeSurgeUnquotedValue(node.Snell.PSK) {
+		return ""
+	}
+	if node.ShadowTLS != nil && (unsafeSurgeUnquotedValue(node.ShadowTLS.Password) || unsafeSurgeUnquotedValue(node.ShadowTLS.HandshakeServer)) {
+		return ""
+	}
+	line := fmt.Sprintf("%s = snell, %s, %d, psk=%s, version=%d", endpoint.Name, endpoint.Address, endpoint.Port, node.Snell.PSK, node.Snell.Version)
+	if node.Snell.Version == 5 && node.Snell.ObfsMode == "http" {
+		line += ", obfs=http"
+	}
+	if node.Snell.Version == 6 && node.Snell.Mode != "" && node.Snell.Mode != "default" {
+		line += ", mode=" + node.Snell.Mode
+	}
 	if stls := node.ShadowTLS; stls != nil {
 		line += surgeShadowTLS(*stls)
 	}
@@ -131,7 +162,23 @@ func escapeSIP003Option(s string) string {
 	return s
 }
 
+func unsafeSurgeName(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return true
+	}
+	for _, r := range value {
+		if r == '=' || r == ',' || unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return true
+		}
+	}
+	return false
+}
+
 func unsafeSurgeUnquotedValue(value string) bool {
+	if value == "" {
+		return true
+	}
 	for _, r := range value {
 		if r == ',' || r == '"' || r == '\'' || unicode.IsSpace(r) || unicode.IsControl(r) {
 			return true
