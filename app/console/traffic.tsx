@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, RefreshCw } from "lucide-react";
 import type { ApiTrafficItem, ApiTrafficPoint, TrafficKind, TrafficRange } from "../lib/api";
 import { serverState } from "../lib/status";
 import { axisLabel, byteParts, byteScale, cycleDays, cycleWord, formatBytes, formatRate, periodLabel, portErrorText, portsCounted, seriesTotal, totalBytes, trafficOf } from "../lib/traffic";
-import { sampleIndexAt } from "../lib/quality";
+import { sampleIndexAt, shouldClearOnPointerLeave } from "../lib/quality";
 import { api, errorText, useFleet } from "./data";
 import { Segmented, Spinner } from "./ui";
 
@@ -150,7 +150,17 @@ export function TrafficChart({ points, range, selected, onSelect }: {
   const empty = points.every((point) => point.rx_bytes + point.tx_bytes === 0);
   const labels = width < 520 ? 3 : 5;
   const active = selected != null && selected < count ? selected : null;
+  const hasSelection = active != null;
   const described = points[active ?? count - 1];
+
+  useEffect(() => {
+    if (!hasSelection) return;
+    function dismiss(event: globalThis.PointerEvent) {
+      if (box.current && (!(event.target instanceof Node) || !box.current.contains(event.target))) onSelect(null);
+    }
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [hasSelection, onSelect]);
 
   function inspect(event: PointerEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -181,7 +191,8 @@ export function TrafficChart({ points, range, selected, onSelect }: {
           aria-valuetext={described ? `${periodLabel(range, described)} ${formatBytes(described.rx_bytes + described.tx_bytes)}` : "无数据"}
           onPointerMove={inspect}
           onPointerDown={inspect}
-          onPointerLeave={() => onSelect(null)}
+          onPointerLeave={(event) => { if (shouldClearOnPointerLeave(event.pointerType)) onSelect(null); }}
+          onPointerCancel={() => onSelect(null)}
           onKeyDown={keyboard}
           onBlur={() => onSelect(null)}
         >

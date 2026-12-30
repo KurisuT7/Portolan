@@ -210,6 +210,10 @@ export function sampleIndexAt(fraction: number, count: number) {
   return Math.min(count - 1, Math.max(0, Math.floor(fraction * count)));
 }
 
+export function shouldClearOnPointerLeave(pointerType: string) {
+  return pointerType === "mouse";
+}
+
 // Rounds a chart ceiling up to 1/2/2.5/5 x 10^n so that four grid steps stay readable.
 export function chartScale(maximum: number, steps = 4) {
   const rough = Math.max(1, maximum) / steps;
