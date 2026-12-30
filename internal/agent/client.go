@@ -71,10 +71,9 @@ type Client struct {
 	discoveredMu    sync.Mutex
 	discoveredPorts []uint16
 	// executable is this Agent's binary, which an update replaces.
-	executable string
-	run        func(context.Context, string, ...string) (string, error)
-	// updateSettled is set once an update left by a previous process is done.
-	updateSettled bool
+	executable      string
+	run             func(context.Context, string, ...string) (string, error)
+	updateRetryBase time.Duration
 	// replacing is set while this process replaces its own binary, so that the
 	// update record it writes is left to the next process.
 	replacing atomic.Bool
@@ -317,6 +316,9 @@ func (c *Client) Run(ctx context.Context, once bool) error {
 	if once {
 		return c.runOnce(ctx)
 	}
+	if err := c.settleUpdate(ctx); err != nil {
+		return err
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -342,6 +344,9 @@ func (c *Client) Run(ctx context.Context, once bool) error {
 }
 
 func (c *Client) runOnce(ctx context.Context) error {
+	if !c.finishUpdate(ctx) {
+		return errors.New("pending Agent update could not be confirmed")
+	}
 	if err := c.discoverAndReport(ctx); err != nil {
 		slog.Warn("existing node discovery report failed", "error", err)
 	}
@@ -364,7 +369,6 @@ func (c *Client) runOnce(ctx context.Context) error {
 	if err := c.reportStatus(ctx); err != nil {
 		return err
 	}
-	c.finishUpdate(ctx)
 	return c.probeAndReport(ctx)
 }
 
@@ -485,9 +489,6 @@ func (c *Client) runStatusLoop(ctx context.Context) error {
 			if ctx.Err() == nil && !errors.Is(err, errStatusSuperseded) {
 				slog.Warn("runtime status report failed", "error", err)
 			}
-		} else if !c.updateSettled {
-			// Reaching the panel confirms an update left by the previous process.
-			c.updateSettled = c.finishUpdate(ctx)
 		}
 		if !wait(ctx, statusInterval) {
 			return ctx.Err()

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -330,5 +331,372 @@ func TestAgentUpdateDownloadDoesNotBlockStatusReports(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(binary), ".portolan-agent.new")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("staged agent binary was left behind: %v", err)
+	}
+}
+
+func TestClientRunSettlesPendingUpdateBeforeJobsEvenWithBrokenRuntime(t *testing.T) {
+	previous := buildinfo.Version
+	buildinfo.Version = "v0.4.8"
+	defer func() { buildinfo.Version = previous }()
+
+	root := t.TempDir()
+	runtimeRoot := filepath.Join(root, "runtime")
+	if err := os.MkdirAll(filepath.Join(runtimeRoot, "current"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt manifest so applyconfig.Inspect fails on every reportStatus call.
+	if err := os.WriteFile(filepath.Join(runtimeRoot, "current", "manifest.json"), []byte("{corrupt"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(root, "lib", "portolan-agent")
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("new-agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary+".previous", []byte("old-agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(root, "etc", "agent.json")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var events []string
+	nextJobSeen := make(chan struct{})
+	var nextJobOnce sync.Once
+
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/jobs/job_upd/complete":
+			var body struct {
+				Success bool `json:"success"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			if body.Success {
+				events = append(events, "complete:ok")
+			} else {
+				events = append(events, "complete:fail")
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/v1/agent/jobs/next":
+			mu.Lock()
+			events = append(events, "nextJob")
+			mu.Unlock()
+			nextJobOnce.Do(func() { close(nextJobSeen) })
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/v1/agent/discovered-nodes":
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/agent/forwards":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer panel.Close()
+
+	client, err := New(Config{
+		PanelURL: panel.URL, ServerID: "srv_test", AgentToken: strings.Repeat("a", 32),
+		RuntimeRoot: runtimeRoot, AllowInsecureHTTP: true, Path: configPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.executable = binary
+	client.updateRetryBase = 10 * time.Millisecond
+	client.run = func(_ context.Context, _ string, args ...string) (string, error) {
+		mu.Lock()
+		events = append(events, "cmd:"+strings.Join(args, " "))
+		mu.Unlock()
+		return "", nil
+	}
+	if err := writeUpdateMarker(client.updateMarkerPath(), agentUpdate{
+		JobID: "job_upd", Version: "v0.4.8", Binary: binary, State: updatePending,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- client.Run(ctx, false) }()
+
+	select {
+	case <-nextJobSeen:
+		cancel()
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("Client.Run did not settle update and reach nextJob")
+	}
+	<-runDone
+
+	mu.Lock()
+	gotEvents := append([]string(nil), events...)
+	mu.Unlock()
+	completeIdx, disarmIdx, nextIdx := -1, -1, -1
+	for i, ev := range gotEvents {
+		switch {
+		case ev == "complete:ok" && completeIdx < 0:
+			completeIdx = i
+		case strings.HasPrefix(ev, "cmd:stop "+rollbackUnit+".timer") && disarmIdx < 0:
+			disarmIdx = i
+		case ev == "nextJob" && nextIdx < 0:
+			nextIdx = i
+		}
+	}
+	if completeIdx < 0 || disarmIdx < 0 || nextIdx < 0 || !(completeIdx < disarmIdx && disarmIdx < nextIdx) {
+		t.Fatalf("unexpected startup event order: %v", gotEvents)
+	}
+	for _, leftover := range []string{binary + ".previous", client.updateMarkerPath()} {
+		if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s was not removed after update confirmation: %v", leftover, err)
+		}
+	}
+}
+
+func TestClientRunKeepsRollbackArmedWhenPanelCannotConfirmUpdate(t *testing.T) {
+	previous := buildinfo.Version
+	buildinfo.Version = "v0.4.8"
+	defer func() { buildinfo.Version = previous }()
+
+	for _, status := range []int{http.StatusInternalServerError, http.StatusUnauthorized} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "lib", "portolan-agent")
+			if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(binary, []byte("new-agent"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(binary+".previous", []byte("old-agent"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			configPath := filepath.Join(root, "etc", "agent.json")
+			if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			var attempts atomic.Int32
+			var nextJobCalled atomic.Bool
+			retried := make(chan struct{})
+			var retriedOnce sync.Once
+			panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/agent/jobs/job_upd/complete":
+					if attempts.Add(1) >= 2 {
+						retriedOnce.Do(func() { close(retried) })
+					}
+					w.WriteHeader(status)
+				case "/api/v1/agent/jobs/next":
+					nextJobCalled.Store(true)
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					w.WriteHeader(http.StatusNoContent)
+				}
+			}))
+			defer panel.Close()
+
+			client, err := New(Config{
+				PanelURL: panel.URL, ServerID: "srv_test", AgentToken: strings.Repeat("a", 32),
+				RuntimeRoot: filepath.Join(root, "runtime"), AllowInsecureHTTP: true, Path: configPath,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.executable = binary
+			client.updateRetryBase = 10 * time.Millisecond
+			var disarmed atomic.Bool
+			client.run = func(_ context.Context, _ string, args ...string) (string, error) {
+				if len(args) > 0 && args[0] == "stop" {
+					disarmed.Store(true)
+				}
+				return "", nil
+			}
+			if err := writeUpdateMarker(client.updateMarkerPath(), agentUpdate{
+				JobID: "job_upd", Version: "v0.4.8", Binary: binary, State: updatePending,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			runDone := make(chan error, 1)
+			go func() { runDone <- client.Run(ctx, false) }()
+
+			select {
+			case <-retried:
+				cancel()
+			case <-time.After(3 * time.Second):
+				cancel()
+				t.Fatalf("did not retry update confirmation on HTTP %d (attempts=%d)", status, attempts.Load())
+			}
+			if err := <-runDone; !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run returned %v, want context.Canceled", err)
+			}
+			if attempts.Load() < 2 {
+				t.Fatalf("expected retries on HTTP %d, got %d attempt(s)", status, attempts.Load())
+			}
+			if disarmed.Load() {
+				t.Fatalf("rollback timer was disarmed despite HTTP %d", status)
+			}
+			if nextJobCalled.Load() {
+				t.Fatalf("job loop started before update confirmation succeeded")
+			}
+			if _, err := os.Stat(binary + ".previous"); err != nil {
+				t.Fatalf("previous binary was removed despite HTTP %d: %v", status, err)
+			}
+			if _, err := os.Stat(client.updateMarkerPath()); err != nil {
+				t.Fatalf("update marker was removed despite HTTP %d: %v", status, err)
+			}
+		})
+	}
+}
+
+func TestClientRunReportsRolledBackMarkerBeforeLeasingJobs(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "lib", "portolan-agent")
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(root, "etc", "agent.json")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var gotCompletion completion
+	var completeBeforeNext bool
+	var completed bool
+	nextJobSeen := make(chan struct{})
+	var nextJobOnce sync.Once
+
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/jobs/job_rev/complete":
+			var body struct {
+				Success bool   `json:"success"`
+				Result  string `json:"result"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			var res struct {
+				Message string `json:"message"`
+			}
+			_ = json.Unmarshal([]byte(body.Result), &res)
+			mu.Lock()
+			gotCompletion = completion{"job_rev", body.Success, res.Message}
+			completed = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/v1/agent/jobs/next":
+			mu.Lock()
+			completeBeforeNext = completed
+			mu.Unlock()
+			nextJobOnce.Do(func() { close(nextJobSeen) })
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/v1/agent/discovered-nodes":
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/agent/forwards":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer panel.Close()
+
+	client, err := New(Config{
+		PanelURL: panel.URL, ServerID: "srv_test", AgentToken: strings.Repeat("a", 32),
+		RuntimeRoot: filepath.Join(root, "runtime"), AllowInsecureHTTP: true, SkipServiceActions: true, Path: configPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUpdateMarker(client.updateMarkerPath(), agentUpdate{
+		JobID: "job_rev", Version: "v0.4.8", Binary: binary, State: updateRolledBack,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx, false) }()
+
+	select {
+	case <-nextJobSeen:
+		cancel()
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("Client.Run did not reach nextJob after reporting rolled-back marker")
+	}
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !completeBeforeNext || gotCompletion != (completion{"job_rev", false, updateReverted}) {
+		t.Fatalf("completeBeforeNext=%v completion=%+v", completeBeforeNext, gotCompletion)
+	}
+	if _, err := os.Stat(client.updateMarkerPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rolled-back marker was kept: %v", err)
+	}
+}
+
+func TestRunOnceSettlesPendingUpdateBeforeJobs(t *testing.T) {
+	previous := buildinfo.Version
+	buildinfo.Version = "v0.4.8"
+	defer func() { buildinfo.Version = previous }()
+
+	root := t.TempDir()
+	binary := filepath.Join(root, "lib", "portolan-agent")
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary+".previous", []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(root, "etc", "agent.json")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var order []string
+	var mu sync.Mutex
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		order = append(order, r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/agent/discovered-nodes":
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/agent/forwards":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer panel.Close()
+
+	client, err := New(Config{
+		PanelURL: panel.URL, ServerID: "srv_test", AgentToken: strings.Repeat("a", 32),
+		RuntimeRoot: filepath.Join(root, "runtime"), SingBoxBinary: filepath.Join(root, "missing-sb"),
+		RealmBinary: filepath.Join(root, "missing-realm"), AllowInsecureHTTP: true, SkipServiceActions: true, Path: configPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUpdateMarker(client.updateMarkerPath(), agentUpdate{
+		JobID: "job_once", Version: "v0.4.8", Binary: binary, State: updatePending,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Run(context.Background(), true); err != nil {
+		t.Fatalf("runOnce failed: %v", err)
+	}
+	if len(order) == 0 || order[0] != "/api/v1/agent/jobs/job_once/complete" {
+		t.Fatalf("runOnce request order = %v, want complete first", order)
 	}
 }
