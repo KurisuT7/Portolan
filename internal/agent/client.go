@@ -1200,6 +1200,8 @@ func syncFailureMessage(err error) string {
 	}
 	text := err.Error()
 	switch {
+	case errors.Is(err, applyconfig.ErrRollbackFailed):
+		return "新配置激活失败，恢复上一版配置时也出错，请立即检查服务器。"
 	case strings.Contains(text, "recover unchanged services"):
 		switch {
 		case strings.Contains(text, "is not listening on"):

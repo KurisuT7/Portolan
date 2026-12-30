@@ -20,6 +20,10 @@ import (
 	"github.com/KurisuT7/Portolan/internal/model"
 )
 
+// ErrRollbackFailed reports that restoring the previous release failed after
+// candidate service activation failed.
+var ErrRollbackFailed = errors.New("restoring the previous release failed")
+
 var safeID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,96}$`)
 
 type Options struct {
@@ -55,46 +59,57 @@ func Apply(ctx context.Context, payload agentproto.SyncPayload, options Options)
 		return Result{}, err
 	}
 	revisionName := strconv.FormatInt(payload.Revision, 10)
-	staging := filepath.Join(releasesRoot, revisionName+".tmp")
-	if err := ensureManagedChild(releasesRoot, staging); err != nil {
+	staging, err := os.MkdirTemp(releasesRoot, revisionName+"-*.tmp")
+	if err != nil {
 		return Result{}, err
 	}
-	if err := os.RemoveAll(staging); err != nil {
+	if err := ensureManagedChild(releasesRoot, staging); err != nil {
+		_ = os.RemoveAll(staging)
+		return Result{}, err
+	}
+	keepStaging := false
+	defer func() {
+		if !keepStaging {
+			_ = os.RemoveAll(staging)
+		}
+	}()
+	if err := os.Chmod(staging, 0o750); err != nil {
 		return Result{}, err
 	}
 	if err := writeRelease(staging, payload, options); err != nil {
-		_ = os.RemoveAll(staging)
 		return Result{}, err
 	}
 	if output, err := options.RunCommand(ctx, options.SingBoxBinary, "check",
 		"-c", filepath.Join(staging, "sing-box", "00-base.json"),
 		"-C", filepath.Join(staging, "sing-box", "conf.d")); err != nil {
-		_ = os.RemoveAll(staging)
 		return Result{}, fmt.Errorf("sing-box rejected generated configuration: %w: %s", err, output)
 	}
 	realmInstances := realmInstanceIDs(payload.Forwards)
 	if len(realmInstances) > 0 {
 		if _, err := os.Stat(options.RealmBinary); err != nil {
-			_ = os.RemoveAll(staging)
 			return Result{}, fmt.Errorf("realm engine requested but binary is unavailable: %w", err)
 		}
 	}
-	release := filepath.Join(releasesRoot, revisionName)
-	if err := os.Rename(staging, release); err != nil {
+	release, err := promoteRelease(releasesRoot, revisionName, staging)
+	if err != nil {
 		return Result{}, err
 	}
+	keepStaging = true
 	previousTarget, err := filepath.EvalSymlinks(filepath.Join(options.RuntimeRoot, "current"))
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
+			_ = os.RemoveAll(release)
 			return Result{}, err
 		}
 		previousTarget = ""
 	}
 	changes, recovers, err := planServices(ctx, options, previousTarget, release)
 	if err != nil {
+		_ = os.RemoveAll(release)
 		return Result{}, err
 	}
 	if err := switchCurrent(options.RuntimeRoot, release); err != nil {
+		_ = os.RemoveAll(release)
 		return Result{}, err
 	}
 	listeners := expectedListeners(options, payload)
@@ -105,7 +120,12 @@ func Apply(ctx context.Context, payload agentproto.SyncPayload, options Options)
 			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 			defer cancel()
 			rollbackErr := rollback(rollbackCtx, options, previousTarget, changes)
-			return Result{}, errors.Join(fmt.Errorf("activate generated configuration: %w", err), rollbackErr)
+			removeFailedRelease(options.RuntimeRoot, releasesRoot, release)
+			activateErr := fmt.Errorf("activate generated configuration: %w", err)
+			if rollbackErr != nil {
+				return Result{}, errors.Join(activateErr, ErrRollbackFailed, rollbackErr)
+			}
+			return Result{}, activateErr
 		}
 		result.Reloaded = len(changes) > 0 || len(recovers) > 0
 	}
@@ -280,6 +300,55 @@ func command(ctx context.Context, name string, arguments ...string) (string, err
 	return strings.TrimSpace(string(output)), err
 }
 
+func promoteRelease(releasesRoot, revisionName, staging string) (string, error) {
+	for attempt := 0; attempt <= 1000; attempt++ {
+		name := revisionName
+		if attempt > 0 {
+			name = fmt.Sprintf("%s-%d", revisionName, attempt)
+		}
+		candidate := filepath.Join(releasesRoot, name)
+		if err := ensureManagedChild(releasesRoot, candidate); err != nil {
+			return "", err
+		}
+		_, err := os.Lstat(candidate)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if err := os.Rename(staging, candidate); err != nil {
+			return "", err
+		}
+		return candidate, nil
+	}
+	return "", fmt.Errorf("too many existing release directories for revision %s", revisionName)
+}
+
+// removeFailedRelease deletes a candidate release directory once it is known
+// that the active current symlink does not point to it.
+func removeFailedRelease(runtimeRoot, releasesRoot, release string) {
+	if ensureManagedChild(releasesRoot, release) != nil {
+		return
+	}
+	current := filepath.Join(runtimeRoot, "current")
+	activeTarget, err := filepath.EvalSymlinks(current)
+	if err == nil {
+		if resolvedRelease, relErr := filepath.EvalSymlinks(release); relErr == nil && samePath(activeTarget, resolvedRelease) {
+			return
+		}
+		if samePath(activeTarget, release) {
+			return
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		if raw, linkErr := os.Readlink(current); linkErr == nil && samePath(raw, release) {
+			return
+		}
+		return
+	}
+	_ = os.RemoveAll(release)
+}
+
 func pruneReleases(root string, keep int, protected ...string) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -291,24 +360,36 @@ func pruneReleases(root string, keep int, protected ...string) {
 	}
 	var releases []releaseEntry
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasSuffix(entry.Name(), ".tmp") {
+		if !entry.IsDir() {
+			continue
+		}
+		fullPath := filepath.Join(root, entry.Name())
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			if ensureManagedChild(root, fullPath) == nil && !isProtectedPath(fullPath, protected) {
+				_ = os.RemoveAll(fullPath)
+			}
 			continue
 		}
 		info, err := entry.Info()
 		if err == nil {
-			releases = append(releases, releaseEntry{path: filepath.Join(root, entry.Name()), info: info})
+			releases = append(releases, releaseEntry{path: fullPath, info: info})
 		}
 	}
 	slices.SortFunc(releases, func(a, b releaseEntry) int { return b.info.ModTime().Compare(a.info.ModTime()) })
 	for _, entry := range releases[minimum(keep, len(releases)):] {
-		isProtected := false
-		for _, path := range protected {
-			isProtected = isProtected || samePath(entry.path, path)
-		}
-		if !isProtected {
+		if !isProtectedPath(entry.path, protected) {
 			_ = os.RemoveAll(entry.path)
 		}
 	}
+}
+
+func isProtectedPath(candidate string, protected []string) bool {
+	for _, path := range protected {
+		if samePath(candidate, path) {
+			return true
+		}
+	}
+	return false
 }
 
 func ensureManagedChild(parent, child string) error {

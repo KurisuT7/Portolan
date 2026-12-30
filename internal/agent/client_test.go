@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/KurisuT7/Portolan/internal/agentproto"
+	applyconfig "github.com/KurisuT7/Portolan/internal/apply"
 	"github.com/KurisuT7/Portolan/internal/model"
 	"github.com/KurisuT7/Portolan/internal/traffic"
 )
@@ -535,6 +536,23 @@ func TestSyncFailureMessageDistinguishesRecoveryFromRollback(t *testing.T) {
 			name: "stage one crash still reports rollback",
 			err:  errors.New("activate generated configuration: portolan-sing-box.service did not stay running: failed/failed"),
 			want: "服务启动后没有保持运行；Agent 已尝试恢复上一版配置，请检查服务器日志。",
+		},
+		{
+			name: "rollback failure takes precedence over port conflict text",
+			err: errors.Join(
+				errors.New("activate generated configuration: portolan-sing-box.service is not listening on tcp port 443"),
+				applyconfig.ErrRollbackFailed,
+				errors.New("systemctl [enable --now portolan-sing-box.service]: exit status 1"),
+			),
+			want: "新配置激活失败，恢复上一版配置时也出错，请立即检查服务器。",
+		},
+		{
+			name: "rollback failure takes precedence over crash text",
+			err: errors.Join(
+				errors.New("activate generated configuration: portolan-sing-box.service did not stay running: failed/failed"),
+				applyconfig.ErrRollbackFailed,
+			),
+			want: "新配置激活失败，恢复上一版配置时也出错，请立即检查服务器。",
 		},
 	}
 	for _, tc := range tests {
