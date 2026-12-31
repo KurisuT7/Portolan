@@ -398,7 +398,7 @@ func TestDiscoveredNodesStayReadOnlyAndOutOfDesiredState(t *testing.T) {
 		Name: "已发现 · Reality", Protocol: model.ProtocolReality, ListenPort: 24450, Enabled: true,
 		Source: "sing-box:/etc/sing-box/config.json",
 		Reality: &model.RealitySpec{
-			UUID: "2f021724-15a1-4e7f-b98a-3e40b7016f26",
+			UUID:            "2f021724-15a1-4e7f-b98a-3e40b7016f26",
 			HandshakeServer: "198.51.100.10", HandshakePort: 443, ServerName: "cdn.cloudflare.com",
 			PrivateKey: "priv", PublicKey: "pub", Fingerprint: "chrome", Transport: "tcp",
 		},

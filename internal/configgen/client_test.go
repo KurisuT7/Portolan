@@ -343,7 +343,7 @@ func TestExportClientSupportsExternalRealityWithoutShortIDAndSnellV4(t *testing.
 	externalReality := model.Node{
 		ID: "ext_reality", Name: "已发现 · Reality", Protocol: model.ProtocolReality, ListenPort: 443, Managed: false,
 		Reality: &model.RealitySpec{
-			UUID: "6d1f0d6e-2f1c-4c55-9b5f-6a0c1e7b8f10",
+			UUID:            "6d1f0d6e-2f1c-4c55-9b5f-6a0c1e7b8f10",
 			HandshakeServer: "198.51.100.10", HandshakePort: 443, ServerName: "cdn.cloudflare.com",
 			PrivateKey: privateKey, PublicKey: publicKey, ShortIDs: nil, Fingerprint: "chrome", Transport: "tcp",
 		},
