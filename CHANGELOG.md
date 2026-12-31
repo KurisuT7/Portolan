@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-31
+
+### 修复
+
+- 加固 Agent 在线自更新与节点安装回滚流程：Agent 启动后先完成升级确认再进入任务拉取，面板在存在未完成 `update-agent` 任务时暂停派发新任务并待回报完成后再解除回滚保护，避免健康升级在配置下发期间被误判回滚；`scripts/install-agent.sh` 改为在二进制预检后、快照与校验前先停止旧 Agent，并在重启后执行存活校验，若已注册但新进程未稳态存活则保留新凭据并回滚旧二进制与 unit。
+- 修复配置发布重试、回滚告警与 nftables 计数清理：发布目录改用临时目录原子提升并自动清理失败发布与旧 `.tmp` 目录，回滚本身失败时向面板明确上报异常而非误报常规激活失败；流量统计改为基于内核真实 nftables 状态做三态对账，自动清理失效端口计数器，无活跃端口时完整删除 `inet portolan` 表。
+- 改进外部只读节点发现与过期端口回收：兼容 sing-box 块注释、单值 `short_id`、`listen_ports` 端口段及 Snell v4 与 `PATH` 二进制查找，外部节点采用独立只读校验避免误丢未托管配置；超过 30 分钟未再发现的外部节点自动清理并解绑引用，释放对应端口。
+- 修复控制台重新认证与多标签页会话同步：CSRF 失效返回明确错误码并在写操作/登出时单飞刷新令牌后自动重试一次，登录/登出状态通过 `BroadcastChannel` 跨标签页同步，会话过期弹窗出现时禁用命令面板快捷键并在关闭后恢复焦点。
+
 ## [0.4.7] - 2026-12-30
 
 ### 修复
@@ -206,7 +215,8 @@
 - 只有一个管理员账号。
 - 节点只支持使用 systemd 的 x86_64/aarch64 Linux。
 
-[Unreleased]: https://github.com/KurisuT7/Portolan/compare/v0.4.7...HEAD
+[Unreleased]: https://github.com/KurisuT7/Portolan/compare/v0.4.8...HEAD
+[0.4.8]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.8
 [0.4.7]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.7
 [0.4.6]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.6
 [0.4.5]: https://github.com/KurisuT7/Portolan/releases/tag/v0.4.5
