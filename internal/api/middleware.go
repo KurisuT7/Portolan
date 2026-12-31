@@ -25,7 +25,7 @@ func (s *Server) withAdmin(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(active.csrf)) != 1 {
-				writeError(w, http.StatusForbidden, "valid CSRF token required")
+				writeErrorCode(w, http.StatusForbidden, "csrf_invalid", "valid CSRF token required")
 				return
 			}
 		}

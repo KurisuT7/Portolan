@@ -114,3 +114,100 @@ test("authentication failures preserve HTTP status for the login gate", async (t
     (error) => error instanceof ApiError && error.status === 401,
   );
 });
+
+test("stale CSRF refreshes session once in single-flight and retries mutations and logout", async (t) => {
+  let activeCSRF = "rotated-csrf";
+  let sessionFetches = 0;
+  let resolveSession;
+  const sessionGate = new Promise((resolve) => { resolveSession = resolve; });
+
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const method = (init.method ?? "GET").toUpperCase();
+    const headers = new Headers(init.headers);
+    if (url === "/api/v1/session" && method === "POST") {
+      return Response.json({ csrf_token: "stale-csrf" });
+    }
+    if (url === "/api/v1/session" && method === "GET") {
+      sessionFetches += 1;
+      if (sessionFetches === 1) await sessionGate;
+      return Response.json({ csrf_token: activeCSRF });
+    }
+    if (headers.get("X-CSRF-Token") !== activeCSRF) {
+      return Response.json({ error: "valid CSRF token required", code: "csrf_invalid" }, { status: 403 });
+    }
+    return new Response(null, { status: 204 });
+  });
+
+  const api = new PortolanApi();
+  await api.login("example-test-token");
+
+  // Two parallel mutations with a stale CSRF token must share a single GET /api/v1/session refresh.
+  const first = api.deleteForward("fwd_1");
+  const second = api.deleteForward("fwd_2");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sessionFetches, 1, "parallel CSRF retries must coalesce into one session refresh");
+  resolveSession();
+  await Promise.all([first, second]);
+  assert.equal(sessionFetches, 1);
+
+  // Another tab rotates the token again; logout recovers on retry too.
+  activeCSRF = "rotated-csrf-2";
+  await api.logout();
+  assert.equal(sessionFetches, 2);
+});
+
+test("CSRF refresh stops on 401 and caps retries at one attempt", async (t) => {
+  let unauthorized = 0;
+  let deleteAttempts = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const method = (init.method ?? "GET").toUpperCase();
+    if (url === "/api/v1/session" && method === "POST") {
+      return Response.json({ csrf_token: "stale-csrf" });
+    }
+    if (url === "/api/v1/session" && method === "GET") {
+      return Response.json({ error: "administrator session expired" }, { status: 401 });
+    }
+    deleteAttempts += 1;
+    return Response.json({ error: "valid CSRF token required", code: "csrf_invalid" }, { status: 403 });
+  });
+
+  const api = new PortolanApi();
+  api.onUnauthorized = () => { unauthorized += 1; };
+  await api.login("example-test-token");
+  await assert.rejects(
+    api.deleteForward("fwd_1"),
+    (error) => error instanceof ApiError && error.status === 401,
+  );
+  assert.equal(unauthorized, 1);
+  assert.equal(deleteAttempts, 1, "must not retry original mutation after 401 refresh");
+
+  // Persistent csrf_invalid even after refresh must stop after one retry.
+  let persistentAttempts = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const method = (init.method ?? "GET").toUpperCase();
+    if (url === "/api/v1/session" && method === "GET") {
+      return Response.json({ csrf_token: "still-rejected" });
+    }
+    persistentAttempts += 1;
+    return Response.json({ error: "valid CSRF token required", code: "csrf_invalid" }, { status: 403 });
+  });
+  await assert.rejects(
+    api.deleteForward("fwd_2"),
+    (error) => error instanceof ApiError && error.status === 403 && error.code === "csrf_invalid",
+  );
+  assert.equal(persistentAttempts, 2, "must attempt original request plus at most one retry");
+});
+
+test("reauth dialog restores focus, gates Cmd+K, and syncs sessions across tabs", async () => {
+  const [consoleSrc, dataSrc] = await Promise.all([
+    readFile(new URL("../app/console/console.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/console/data.tsx", import.meta.url), "utf8"),
+  ]);
+  assert.match(consoleSrc, /function SessionExpiredDialog[\s\S]*?document\.activeElement instanceof HTMLElement[\s\S]*?opener\?\.isConnected[\s\S]*?opener\.focus\(\)/);
+  assert.match(consoleSrc, /if \(control\.expired\) return;[\s\S]*?dialog\[open\]:not\(\.palette\)/);
+  assert.match(consoleSrc, /palette && !control\.expired && <CommandPalette/);
+  assert.match(dataSrc, /new BroadcastChannel\(/);
+  assert.match(dataSrc, /broadcastSession\("reauth"\)/);
+  assert.match(dataSrc, /broadcastSession\("logout"\)/);
+  assert.doesNotMatch(dataSrc, /localStorage|sessionStorage/);
+});

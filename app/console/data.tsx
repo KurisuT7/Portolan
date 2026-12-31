@@ -30,6 +30,18 @@ export function errorText(error: unknown) {
 
 export type Session = "checking" | "login" | "ready" | "error";
 
+type SessionSyncEvent = { type: "reauth" | "logout" };
+const sessionChannelName = "portolan:session";
+
+function openSessionChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === "undefined") return null;
+  try {
+    return new BroadcastChannel(sessionChannelName);
+  } catch {
+    return null;
+  }
+}
+
 export function useConsole() {
   const [data, setData] = useState<Fleet>(empty);
   const [errors, setErrors] = useState<ResourceErrors>({});
@@ -44,6 +56,7 @@ export function useConsole() {
   const [syncedAt, setSyncedAt] = useState(0);
   const sessionRef = useRef<Session>("checking");
   const inflight = useRef<AbortController | null>(null);
+  const channelRef = useRef<BroadcastChannel | null>(null);
   // Orders not yet confirmed by the panel win over a refresh that read the previous one.
   const pendingOrder = useRef<Partial<Record<Sortable, string[]>>>({});
   const saving = useRef<Promise<unknown>>(Promise.resolve());
@@ -53,6 +66,20 @@ export function useConsole() {
     setErrors({});
     setLastSuccess({});
     setSyncedAt(0);
+  }, []);
+
+  const exitToLogin = useCallback(() => {
+    inflight.current?.abort();
+    clear();
+    setInfo(null);
+    setExpired(false);
+    setSession("login");
+  }, [clear]);
+
+  const broadcastSession = useCallback((type: SessionSyncEvent["type"]) => {
+    try {
+      channelRef.current?.postMessage({ type } satisfies SessionSyncEvent);
+    } catch { /* Ignore closed or unavailable cross-tab channels. */ }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -150,7 +177,55 @@ export function useConsole() {
   }, []);
 
   useEffect(() => {
-    if (session !== "ready" || expired) return;
+    const channel = openSessionChannel();
+    if (!channel) return;
+    channelRef.current = channel;
+    let active = true;
+    const onMessage = (event: MessageEvent<SessionSyncEvent>) => {
+      const kind = event.data?.type;
+      if (kind === "logout") {
+        exitToLogin();
+        return;
+      }
+      if (kind === "reauth") {
+        void api.session().then((nextInfo) => {
+          if (!active) return;
+          setInfo(nextInfo);
+          setExpired(false);
+          setConnectionError("");
+          if (sessionRef.current !== "ready") setSession("ready");
+          void refresh();
+        }).catch(() => undefined);
+      }
+    };
+    channel.addEventListener("message", onMessage);
+    return () => {
+      active = false;
+      channel.removeEventListener("message", onMessage);
+      channel.close();
+      if (channelRef.current === channel) channelRef.current = null;
+    };
+  }, [exitToLogin, refresh]);
+
+  useEffect(() => {
+    if (session !== "ready") return;
+    if (expired) {
+      let active = true;
+      const checkRecovered = () => {
+        if (document.visibilityState !== "visible") return;
+        void api.session().then((nextInfo) => {
+          if (!active) return;
+          setInfo(nextInfo);
+          setExpired(false);
+          void refresh();
+        }).catch(() => undefined);
+      };
+      document.addEventListener("visibilitychange", checkRecovered);
+      return () => {
+        active = false;
+        document.removeEventListener("visibilitychange", checkRecovered);
+      };
+    }
     const refreshVisible = () => {
       if (document.visibilityState === "visible") void refresh();
     };
@@ -165,21 +240,15 @@ export function useConsole() {
   async function login(token: string, code = "") {
     setInfo(await api.login(token, code));
     setExpired(false);
+    broadcastSession("reauth");
     if (await refresh()) setSession("ready");
   }
 
   async function relogin(token: string, code = "") {
     setInfo(await api.login(token, code));
     setExpired(false);
+    broadcastSession("reauth");
     await refresh();
-  }
-
-  function exitToLogin() {
-    inflight.current?.abort();
-    clear();
-    setInfo(null);
-    setExpired(false);
-    setSession("login");
   }
 
   async function logout() {
@@ -188,6 +257,7 @@ export function useConsole() {
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 401)) throw error;
     }
+    broadcastSession("logout");
     exitToLogin();
   }
 

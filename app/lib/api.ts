@@ -264,6 +264,7 @@ export class ApiError extends Error {
 
 export class PortolanApi {
   private csrf = "";
+  private csrfRefresh: Promise<void> | null = null;
   // Panel clock minus browser clock, measured from the last server list.
   private clockOffset = 0;
   onUnauthorized?: () => void;
@@ -517,24 +518,34 @@ export class PortolanApi {
     });
   }
 
+  private refreshCSRF(): Promise<void> {
+    if (!this.csrfRefresh) {
+      this.csrfRefresh = this.session()
+        .then(() => undefined)
+        .finally(() => {
+          this.csrfRefresh = null;
+        });
+    }
+    return this.csrfRefresh;
+  }
+
   private async request<T>(
     path: string,
     init: RequestInit = {},
     includeCSRF = true,
     timeoutMs = 12_000,
+    allowCSRFRetry = true,
   ): Promise<T> {
+    const method = (init.method ?? "GET").toUpperCase();
+    const isMutation = !["GET", "HEAD", "OPTIONS"].includes(method);
     const headers = new Headers(init.headers);
     if (init.body) headers.set("Content-Type", "application/json");
-    if (
-      includeCSRF &&
-      this.csrf &&
-      init.method &&
-      !["GET", "HEAD"].includes(init.method)
-    ) {
+    if (includeCSRF && this.csrf && isMutation) {
       headers.set("X-CSRF-Token", this.csrf);
     }
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    let retryAfterCSRFRefresh = false;
     try {
       const response = await fetch(path, {
         ...init,
@@ -554,13 +565,18 @@ export class PortolanApi {
         } catch (error) {
           if (controller.signal.aborted || init.signal?.aborted) throw error;
         }
-        if (response.status === 401 && includeCSRF) {
-          this.onUnauthorized?.();
+        if (response.status === 403 && code === "csrf_invalid" && includeCSRF && isMutation && allowCSRFRetry) {
+          retryAfterCSRFRefresh = true;
+        } else {
+          if (response.status === 401 && includeCSRF) {
+            this.onUnauthorized?.();
+          }
+          throw new ApiError(response.status, message, code, retryAfter);
         }
-        throw new ApiError(response.status, message, code, retryAfter);
+      } else {
+        if (response.status === 204) return undefined as T;
+        return (await response.json()) as T;
       }
-      if (response.status === 204) return undefined as T;
-      return (await response.json()) as T;
     } catch (error) {
       if (init.signal?.aborted) throw error;
       if (error instanceof ApiError) throw error;
@@ -570,5 +586,13 @@ export class PortolanApi {
     } finally {
       window.clearTimeout(timeout);
     }
+    if (retryAfterCSRFRefresh) {
+      await this.refreshCSRF();
+      if (init.signal?.aborted) {
+        throw init.signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
+      return this.request<T>(path, init, includeCSRF, timeoutMs, false);
+    }
+    return undefined as T;
   }
 }
