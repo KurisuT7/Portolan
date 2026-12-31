@@ -249,9 +249,11 @@ function SessionExpiredDialog({ control }: { control: ConsoleControl }) {
   const [token, setToken] = useState("");
   useEffect(() => {
     const dialog = ref.current!;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.showModal();
     return () => {
       if (dialog.open) dialog.close();
+      if (opener?.isConnected) opener.focus();
     };
   }, []);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -316,6 +318,11 @@ function Shell({ control }: { control: ConsoleControl }) {
     [data, index, errors, fetchedAt, refresh, reorder, version, agentVersion],
   );
   const [palette, setPalette] = useState(false);
+  const [prevExpired, setPrevExpired] = useState(control.expired);
+  if (control.expired !== prevExpired) {
+    setPrevExpired(control.expired);
+    if (control.expired && palette) setPalette(false);
+  }
   const [security, setSecurity] = useState(false);
   const panelUpdate = usePanelUpdate();
   const [updating, setUpdating] = useState(false);
@@ -327,13 +334,15 @@ function Shell({ control }: { control: ConsoleControl }) {
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
+        if (control.expired) return;
+        if (document.querySelector("dialog[open]:not(.palette)")) return;
         event.preventDefault();
         setPalette((open) => !open);
       }
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, []);
+  }, [control.expired]);
   return (
     <FleetProvider value={fleet}>
       <HistoryProvider forwards={data.forwards}>
@@ -342,7 +351,7 @@ function Shell({ control }: { control: ConsoleControl }) {
             route={route}
             control={control}
             panelUpdate={panelUpdate}
-            onSearch={() => setPalette(true)}
+            onSearch={() => { if (!control.expired) setPalette(true); }}
             onSecurity={() => setSecurity(true)}
             onUpdate={() => setUpdating(true)}
           />
@@ -365,7 +374,7 @@ function Shell({ control }: { control: ConsoleControl }) {
           </footer>
           {security && <SecurityDialog control={control} onClose={() => setSecurity(false)} />}
           {updating && <PanelUpdateDialog control={panelUpdate} onClose={() => setUpdating(false)} />}
-          {palette && <CommandPalette onClose={() => setPalette(false)} onAction={setCreating} />}
+          {palette && !control.expired && <CommandPalette onClose={() => setPalette(false)} onAction={setCreating} />}
           {creating === "server" && <ServerForm onClose={() => setCreating(null)} />}
           {creating === "node" && data.servers.length > 0 && <NodeForm onClose={() => setCreating(null)} />}
           {creating === "forward" && data.servers.length > 0 && <ForwardForm onClose={() => setCreating(null)} />}

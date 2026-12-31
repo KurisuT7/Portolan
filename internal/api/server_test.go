@@ -50,6 +50,16 @@ func TestAdminSessionServerAndNodeFlow(t *testing.T) {
 	if withoutCSRFRecorder.Code != http.StatusForbidden {
 		t.Fatalf("mutation without CSRF returned %d", withoutCSRFRecorder.Code)
 	}
+	var csrfErr struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal(withoutCSRFRecorder.Body.Bytes(), &csrfErr); err != nil {
+		t.Fatalf("decode CSRF error response: %v", err)
+	}
+	if csrfErr.Code != "csrf_invalid" || csrfErr.Error != "valid CSRF token required" {
+		t.Fatalf("unexpected CSRF error payload: %+v", csrfErr)
+	}
 
 	createServer := authenticatedRequest(http.MethodPost, "/api/v1/servers", serverJSON, cookies[0], sessionResponse.CSRF)
 	createServerRecorder := httptest.NewRecorder()
