@@ -260,7 +260,7 @@ func TestValidateExternalPermitsUnmanagedSettingsWithoutWeakeningManagedRules(t 
 	extReality := Node{
 		Name: "已发现 · Reality", Protocol: ProtocolReality, ListenPort: 443,
 		Reality: &RealitySpec{
-			UUID: "2f021724-15a1-4e7f-b98a-3e40b7016f26",
+			UUID:            "2f021724-15a1-4e7f-b98a-3e40b7016f26",
 			HandshakeServer: "198.51.100.10", HandshakePort: 443, ServerName: "cdn.cloudflare.com",
 			PrivateKey: "priv", PublicKey: "pub", Fingerprint: "chrome", Transport: "tcp",
 		},
@@ -291,7 +291,7 @@ func TestValidateExternalPermitsUnmanagedSettingsWithoutWeakeningManagedRules(t 
 	}
 	badTransport := extReality
 	badTransport.Reality = &RealitySpec{
-		UUID: "2f021724-15a1-4e7f-b98a-3e40b7016f26",
+		UUID:            "2f021724-15a1-4e7f-b98a-3e40b7016f26",
 		HandshakeServer: "198.51.100.10", HandshakePort: 443, ServerName: "cdn.cloudflare.com",
 		PrivateKey: "priv", PublicKey: "pub", Fingerprint: "chrome", Transport: "tcp",
 		TransportSettings: map[string]string{"sni": "tampered"},
